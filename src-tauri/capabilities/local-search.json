@@ -1,0 +1,14 @@
+{
+  "identifier": "local-search",
+  "description": "Permissions for the bundled local file search window",
+  "windows": ["local-search"],
+  "permissions": [
+    "core:window:allow-set-theme",
+    "allow-local-search-drives",
+    "allow-local-search-query",
+    "allow-local-search-index-settings",
+    "allow-local-search-index-drive",
+    "allow-local-search-action",
+    "allow-local-search-preview"
+  ]
+}

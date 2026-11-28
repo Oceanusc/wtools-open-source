@@ -1,0 +1,17 @@
+{
+  "identifier": "super-panel",
+  "description": "Commands available to the bundled Super Panel",
+  "windows": ["super-panel"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-set-theme",
+    "core:window:allow-set-effects",
+    "allow-super-panel-snapshot",
+    "allow-super-panel-execute",
+    "allow-super-panel-close",
+    "allow-super-panel-show-main",
+    "allow-super-panel-unpin",
+    "allow-super-panel-reorder"
+  ]
+}

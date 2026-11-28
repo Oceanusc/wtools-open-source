@@ -1,0 +1,6 @@
+{
+  "identifier": "memo-reminder",
+  "description": "Allows the bundled memo reminder to dismiss its own window",
+  "windows": ["memo-reminder"],
+  "permissions": ["core:window:allow-close"]
+}

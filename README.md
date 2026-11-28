@@ -1,0 +1,134 @@
+# WTools
+
+WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称、拼音或首字母查找应用和系统设置，通过 Everything 搜索本地文件，还提供剪贴板历史、超级面板和独立的 Web 插件窗口。
+
+当前源码版本为 **0.7.0**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
+
+使用问题和功能建议可提交到 [GitHub Issues](https://github.com/Oceanusc/wtools-open-source/issues)。
+
+## 下载与快速开始
+
+1. 在 Windows x64 上安装 Microsoft Edge WebView2 Runtime，并从发布页下载便携 ZIP（`WTools-Everything-windows-x64.zip`）或 NSIS 安装包。若发布页暂无安装包，可按下文[从源码构建](#从源码构建)。[GitHub Releases](https://github.com/Oceanusc/wtools-open-source/releases)
+2. 使用便携版时，完整解压后运行 `wtools.exe`。使用安装版时，按安装程序提示完成安装，再启动 WTools。
+3. 按 **Alt+Space** 呼出启动器。默认组合键被占用时，WTools 会依次尝试 **Ctrl+Alt+Space** 和 **Ctrl+Alt+J**，也可以左键单击系统托盘图标。
+4. 输入名称或关键词，用方向键选择结果，按 **Enter** 打开。点击搜索框右上角的图标进入「设置中心」。切换到其他应用时，启动器会自动收起。再次呼出时，可继续停留在原页面，也可在「通用设置 → 行为」设置隐藏多久后自动返回搜索。
+
+## 常用操作
+
+| 功能 | 操作方式 |
+| --- | --- |
+| 搜索与启动 | 输入「记事本」、`jishiben` 或 `jsb`，或搜索「夜间模式」「锁屏」等 Windows 入口。输入 `=2*(3+4)` 后按 Enter 可复制计算结果。 |
+| 自定义命令 | 在「设置中心 → 本地启动」添加文件、目录、程序或 HTTP(S) 网址。在「所有指令」管理别名、启停状态和快捷键。 |
+| 本地文件搜索 | 搜索「本地搜索」打开独立窗口，按盘符或文件类型筛选、排序和预览。WTools 优先连接已运行的完整版 Everything，否则按需解包内置引擎并建立索引。 |
+| 剪贴板 | 在启动器按 **Ctrl+V** 粘贴文本、图片或文件，查看相应操作。搜索「剪贴板」可打开历史，按类型筛选、收藏、复制或粘贴回原窗口。 |
+| 超级面板 | 在「通用设置 → 超级面板」开启鼠标触发。面板显示固定项，也会根据剪贴板和前台窗口提供可用操作。 |
+| 唤醒方式 | 在「通用设置」修改呼出快捷键，支持组合键和双击修饰键。在「唤醒与托盘」设置悬浮球、全屏热键和唤醒黑名单。右键悬浮球可打开设置、隐藏悬浮球、重启或退出。 |
+| 本地 HTTP 服务 | 在「设置中心 → HTTP 服务」启用回环地址上的状态接口。配置 Token 后，请求需携带 `Authorization: Bearer <Token>`。修改配置会重新启动监听器，端口占用时显示错误。 |
+
+「定时任务」在 WTools 运行期间按本机时间执行五字段 Cron，支持数字、`*`、范围、逗号和步长，星期 `0` 或 `7` 为周日。目标填写唯一匹配的指令名、别名或「所有指令」中的指令 ID。每个任务在同一分钟至多触发一次，执行期间跳过重叠触发，关闭应用期间错过的时间点跳过。任务配置在保存时预解析；没有启用任务时等待配置通知，有任务时按分钟边界检查，避免每秒后台轮询。任务列表显示最近执行时间和结果，失败后等待下一次匹配时间。日期与星期同时指定时，任意一个匹配即可。[Cron 字段规则](https://man7.org/linux/man-pages/man5/crontab.5.html)
+
+「权限管理」控制插件的剪贴板输入与写入、宿主文件接口、网络请求和系统操作与外链。请导入来源可信的插件。未为插件设置单独权限时，宿主默认允许这些能力。用户可在首次打开插件前调整权限。修改后按请求检查当前配置，撤销网络权限会取消插件在途的宿主网络请求。浏览器自身的本地存储和用户主动选择文件由 WebView 的浏览器机制管理。
+
+更多键盘操作、Everything 索引设置和自定义命令示例见 [WTools 使用指南](docs/guide.md)。
+
+「通用设置 → 行为」支持自动清空搜索框和自动返回搜索的等待时间。启用节省模式后，窗口持续隐藏至指定时间会释放临时搜索结果和图标缓存，再次呼出时重新加载。
+
+## 插件市场
+
+- **安装与更新**。打开「设置中心 → 插件市场」，按分类或名称查找插件，查看兼容要求并安装。点击「刷新目录」获取线上版本。市场默认读取官方目录。[官方插件仓库](https://github.com/Oceanusc/wtools-plugins) · [官方目录 JSON](https://oceanusc.github.io/wtools-plugins/catalog.json)
+- **试用与导入**。在「设置中心 → 已安装插件」点击「安装文本工坊示例」，回到启动器搜索「文本工坊」。也可点击「导入插件」，选择根目录含 `plugin.json` 和 HTML 入口的 ZIP、ZPX 或 ASAR 包。
+- **开发与调试**。在「已安装插件」注册包含 `plugin.json` 的开发目录。修改文件或重新构建后，在插件详情点击「重载目录」并重新打开。文本工坊源码可直接注册。[仓库示例](examples/text-workbench/) · [WTools 插件 AI 开发指南](docs/wtools-plugin-ai-guide.md)
+- **搜索栏推送**。对于声明推送功能的插件，可在已安装详情打开「搜索栏推送」，并在聚合模式查询。以文本工坊为例，输入「文本统计 你好」会显示「2 字符 · 1 行」。
+- **自定义目录**。自行编译宿主时可用环境变量 `WTOOLS_PLUGIN_MARKET_URL` 指定 HTTPS 目录文件地址。GitHub Actions 可使用同名仓库变量。[目录格式](docs/guide.md#配置官方插件目录)
+
+普通 Web 插件通过 `window.wtools` 使用公开 API，包括通过 `getFileIcon(path)` 读取本机应用或文件图标、通过 `shellShowItemInFolder(path)` 在资源管理器中定位文件。[公开 API](docs/wtools-plugin-ai-guide.md#公开-api-参考)。备忘录、hosts 切换、ToDo 待办、进程与端口管理、网页快开在 WTools 中使用各自的原生接口，正式安装包由宿主验证官方签名。[原生接口与签名](docs/wtools-plugin-ai-guide.md#宿主隔离与官方原生接口)
+
+## 本机数据与升级
+
+WTools 将数据保存在 **%LOCALAPPDATA%\WTools** 下。
+
+| 路径 | 内容 |
+| --- | --- |
+| `state.json` | 设置、固定项和启动历史 |
+| `tools.json` | 自定义启动项 |
+| `plugins/` | 插件安装记录和包快照 |
+| `plugin-webviews/` | 按安装标识隔离的 WebView 存储 |
+| `everything/` | 内置 Everything 引擎、配置和索引 |
+
+剪贴板历史按当前 Windows 用户加密保存在本机。卸载插件会移除安装记录和入口，插件的本机存储可在同标识插件重新安装后继续使用。
+
+「设置中心 → 数据同步」可连接私有同步服务器。设置同步涵盖主题、搜索布局、紧凑顶部栏和固定项。插件二进制附件通过「同步插件附件」单独处理。[同步操作](docs/guide.md#本地插件与数据同步)
+
+升级便携版前，从托盘退出 WTools，再完整解压新版。如果此前使用了不同的数据目录，可先备份旧目录，并确认新版数据目录尚未创建，再迁移到 `%LOCALAPPDATA%\WTools`。EXE 路径变更后，可在新版的「通用设置 → 开机自启」重新登记启动路径。
+
+## 从源码构建
+
+准备 Windows x64、Microsoft Edge WebView2 Runtime、Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。工具链使用稳定版 Rust、Node.js 24 和 `package.json` 指定的 pnpm 11.10.0。
+
+在 Visual Studio 的 Developer PowerShell 中进入仓库根目录，执行以下命令。
+
+~~~powershell
+rustup target add x86_64-pc-windows-msvc
+pnpm install --frozen-lockfile
+pnpm run build
+cargo build --release --locked --target x86_64-pc-windows-msvc --manifest-path .\src-tauri\Cargo.toml
+~~~
+
+生成的 EXE 位于 `src-tauri\target\x86_64-pc-windows-msvc\release\wtools.exe`。内置 Everything 压缩包已嵌入 EXE。
+
+| 任务 | 命令 |
+| --- | --- |
+| 前端类型检查 | `pnpm run typecheck` |
+| 前端行为和设置保存回归测试 | `pnpm run test` |
+| 检查 Tauri 命令注册和窗口授权 | `./scripts/check-tauri-commands.ps1`（PowerShell 7） |
+| 生成 NSIS 安装包和便携 ZIP | `./scripts/package-windows.ps1`（PowerShell 7，需先安装依赖） |
+| 从已有 release EXE 生成便携 ZIP | `./scripts/package-everything.ps1`（PowerShell 7） |
+
+打包后的文件位于 `dist/`，包括 `WTools-<版本>-win-x64-setup.exe` 和 `WTools-Everything-windows-x64.zip`。打包脚本使用锁定的 Tauri CLI 版本构建前端和 release EXE。
+
+Windows CI 在推送 `main` 或发起 Pull Request 后运行命令检查、前端类型检查与构建、Cargo 测试，再使用同一脚本打包。可在对应的 Actions 运行页面下载安装包、便携 ZIP 和 `WTools-Windows-x64` 主程序构建产物。[Windows CI](.github/workflows/windows.yml)
+
+## 源码导航
+
+各窗口的页面入口位于 `ui/windows/`。主启动器、悬浮球、超级面板、本地搜索和备忘提醒各有一个目录，存放各自的 HTML、启动脚本和页面专用样式。通用样式位于 `ui/shared/styles.css`。`vite.config.js` 声明构建入口，`src-tauri/tauri.conf.json` 指定窗口 URL，备忘提醒的 URL 由 Rust 创建窗口时指定。
+
+前端启动器的搜索、窗口、剪贴板与行为逻辑位于 `ui/launcher/`，设置状态和保存队列位于 `ui/settings/`。设置组件在 `ui/components/settings/` 下按 `general/`、`commands/`、`services/`、`plugins/` 和 `common/` 分组。Rust 设置模块分别由 `settings/config.rs`、`integrations.rs`、`shortcuts.rs`、`data.rs`、`debug.rs` 和 `http_service.rs` 处理配置模型、集成配置、快捷键、后台统计、日志和 HTTP 服务。任务调度、Cron 解析和指令执行在 `settings/tasks/`，插件宿主权限检查在 `plugins/permissions.rs`。
+
+前端通过 `ui/host/` 调用宿主，静态资源位于 `ui/assets/`，公共交互与主题代码位于 `ui/shared/`。插件注册表、搜索与快捷键、启停命令分别在 `plugins/registry.rs`、`plugins/search.rs` 和 `plugins/commands.rs`，由 `plugins/mod.rs` 声明和导出。主界面的指令处理和键盘交互在 `ui/launcher/useLauncherActions.js` 与 `createLauncherKeyboard.js`，设置状态由 `ui/settings/useLauncherSettings.js` 按外观、通用、启动、剪贴板和更新分组。设置与指令管理 IPC 契约集中在 `ui/host/settings.ts` 和 `commands.ts`，设置菜单与搜索栏信息统一在 `ui/components/settings/views.js`。插件索引修改统一通过 `Registry::update` 先写盘再更新内存。
+
+Rust 宿主源码按职责组织，`src-tauri/src/` 根目录只保留 `main.rs`，各子目录通过 `mod.rs` 声明实际模块：
+
+| 目录 | 职责 |
+| --- | --- |
+| `app/` | 应用会话、系统托盘、开机启动和版本检查 |
+| `launcher/` | 应用目录、指令管理、启动器搜索、执行、菜单和主窗口 |
+| `clipboard/` | 剪贴板历史、交互命令和数据传输 |
+| `input/` | 全局快捷键、双击修饰键和唤醒设置 |
+| `search/` | 本地文件搜索和 Everything 集成 |
+| `settings/` | 偏好设置、外观、通用设置和设置模块 |
+| `desktop/` | 悬浮球和超级面板 |
+| `platform/` | Windows Shell、前台窗口、选择文本、图标和系统设置 |
+| `plugins/` | Web 插件清单、运行时、市场和宿主接口 |
+| `sync/` | 账号、同步协议、自动同步和附件同步 |
+
+默认工具、Windows 设置列表和内置 Everything 压缩包保存在 `src-tauri/resources/`，第三方许可保存在 `licenses/`。
+
+| 模块 | 入口 |
+| --- | --- |
+| 应用与宿主 | [窗口入口](ui/windows/) · [主启动器 App.vue](ui/windows/main/App.vue) · [src-tauri/src/main.rs](src-tauri/src/main.rs) |
+| 启动器搜索 | [ui/launcher/useLauncherSearch.js](ui/launcher/useLauncherSearch.js) · [search.rs](src-tauri/src/launcher/search.rs) |
+| 本地文件搜索 | [LocalSearch.vue](ui/components/LocalSearch.vue) · [local.rs](src-tauri/src/search/local.rs) · [everything.rs](src-tauri/src/search/everything.rs) |
+| 设置中心和插件管理 | [LauncherSettingsCenter.vue](ui/components/settings/LauncherSettingsCenter.vue) · [插件管理组件](ui/components/settings/plugins/) |
+| 插件清单、窗口和 API | [manifest.rs](src-tauri/src/plugins/manifest.rs) · [runtime.rs](src-tauri/src/plugins/runtime.rs) · [protocol.rs](src-tauri/src/plugins/runtime/protocol.rs) · [bridge.js](src-tauri/src/plugins/bridge.js) |
+| 开发约定 | [AGENTS.md](AGENTS.md) |
+
+## 开源许可
+
+WTools 原创代码采用 MIT 许可证。第三方代码和资源沿用各自的许可，应用内可在「通用设置 → 开源许可证」查看。
+
+| 内容 | 许可与来源 |
+| --- | --- |
+| WTools 原创代码 | [WTools MIT](LICENSE) |
+| 内置 Everything 1.4.1.1032 x64（含 PCRE 声明） | [随附许可](licenses/Everything-LICENSE.txt) · [voidtools 下载与 SHA-256](https://www.voidtools.com/downloads/) |
+| 来自 ZTools 的界面、图标和 Windows 设置数据 | [随附 MIT 许可](licenses/ZTools-MIT.txt) · [上游版本 `a4d0459`](https://github.com/ZToolsCenter/ZTools/tree/a4d0459) |
+| 来自 ZTools 的移植插件代码 | [随附 MIT 许可](licenses/ZTools-plugins-MIT.txt) · [上游插件仓库](https://github.com/ZToolsCenter/ZTools-plugins) · [WTools 插件仓库](https://github.com/Oceanusc/wtools-plugins) |

@@ -1,0 +1,16 @@
+root = true
+
+[{.editorconfig,.gitattributes}]
+end_of_line = lf
+
+[{ui,src-tauri/src}/**]
+end_of_line = lf
+
+[src-tauri/{build.rs,tauri.conf.json,capabilities/*.json}]
+end_of_line = lf
+
+[src-tauri/resources/*.json]
+end_of_line = lf
+
+[{scripts/*.ps1,.github/workflows/*.yml}]
+end_of_line = lf

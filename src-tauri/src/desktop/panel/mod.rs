@@ -1,0 +1,294 @@
+pub(crate) mod config;
+mod mouse;
+
+use crate::{
+    launcher::catalog::{self, Payload, ResultRow},
+    platform::icons,
+    clipboard::commands::ClipboardTag,
+    launcher::execution::{execute_row, Outcome},
+    launcher::window, platform, plugins,
+    settings::preferences::Preferences,
+    app::session::Session,
+};
+use config::Config;
+use serde::Serialize;
+use std::sync::{atomic::{AtomicU64, Ordering}, Mutex};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
+use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+
+const LABEL: &str = "super-panel";
+#[derive(Default)]
+struct Content {
+    revision: u32,
+    rows: Vec<ResultRow>,
+    context: Option<Payload>,
+    foreground: Option<platform::WindowInfo>,
+    clipboard_sequence: u32,
+}
+
+impl Content {
+    fn check_revision(&self, revision: u32) -> Result<(), String> {
+        if self.revision != revision {
+            return Err("超级面板数据已刷新".into());
+        }
+        Ok(())
+    }
+}
+
+pub struct Panel {
+    config: Mutex<Config>,
+    content: Mutex<Content>,
+    open_request: AtomicU64,
+}
+
+impl Panel {
+    pub fn load() -> Self {
+        let config = Config::load();
+        Self {
+            config: Mutex::new(config), open_request: AtomicU64::new(0),
+            content: Mutex::new(Content {
+                clipboard_sequence: unsafe { GetClipboardSequenceNumber() }, ..Content::default()
+            }),
+        }
+    }
+
+    fn next_open_request(&self) -> u64 {
+        self.open_request.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+}
+
+pub fn init(app: &AppHandle) {
+    mouse::attach(app);
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let handle = window.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Focused(false)) { let _ = handle.hide(); }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = handle.hide();
+            }
+        });
+    }
+    if app.state::<Panel>().config.lock().unwrap().enabled {
+        let _ = mouse::start();
+    }
+}
+
+fn open(
+    app: &AppHandle,
+    point: PhysicalPosition<i32>,
+    capture_clipboard: bool,
+    foreground: Option<platform::ForegroundWindow>,
+    request: u64,
+) {
+    let panel = app.state::<Panel>();
+    if panel.open_request.load(Ordering::Relaxed) != request { return; }
+    let sequence = capture_clipboard.then(|| unsafe { GetClipboardSequenceNumber() });
+    let clipboard_changed = sequence.is_some_and(|sequence| sequence != panel.content.lock().unwrap().clipboard_sequence);
+    let context = clipboard_changed.then(Payload::read).and_then(Result::ok);
+    let foreground = foreground.and_then(|target| {
+        let mut info = target.info()?;
+        target.read_directory(&mut info);
+        Some(info)
+    });
+    {
+        let mut content = panel.content.lock().unwrap();
+        if panel.open_request.load(Ordering::Relaxed) != request { return; }
+        if let Some(sequence) = sequence { content.clipboard_sequence = sequence; }
+        content.context = context;
+        content.foreground = foreground;
+        content.rows.clear();
+        content.revision = content.revision.wrapping_add(1);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if handle.state::<Panel>().open_request.load(Ordering::Relaxed) != request { return; }
+        let Some(window) = handle.get_webview_window(LABEL) else { return; };
+        let mut position = point;
+        if let Ok(Some(monitor)) = window.monitor_from_point(f64::from(point.x), f64::from(point.y)) {
+            let area = monitor.work_area();
+            let scale = monitor.scale_factor();
+            let width = (250.0 * scale) as i32;
+            let height = (400.0 * scale) as i32;
+            position.x = point.x.clamp(area.position.x, area.position.x + (area.size.width as i32 - width).max(0));
+            position.y = point.y.clamp(area.position.y, area.position.y + (area.size.height as i32 - height).max(0));
+        }
+        let _ = window.set_position(position);
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit("super-panel-open", ());
+    });
+}
+
+#[tauri::command]
+pub fn super_panel_open(app: AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("找不到启动器窗口")?;
+    let point = window.cursor_position().map_err(|e| e.to_string())?;
+    let request = app.state::<Panel>().next_open_request();
+    open(&app, PhysicalPosition::new(point.x as i32, point.y as i32), false, None, request);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct DisplayRow {
+    id: String,
+    name: String,
+    subtitle: String,
+    icon: Option<String>,
+    #[serde(rename = "iconSources")]
+    icon_sources: Option<Vec<icons::IconSource>>,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    revision: u32,
+    input: Option<ClipboardTag>,
+    #[serde(rename = "windowLabel")]
+    window_label: Option<String>,
+    rows: Vec<DisplayRow>,
+}
+
+#[tauri::command]
+pub async fn super_panel_snapshot(app: AppHandle, pinned: bool) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let panel = app.state::<Panel>();
+        let (version, context, foreground) = {
+            let mut view = panel.content.lock().unwrap();
+            view.revision = view.revision.wrapping_add(1);
+            if pinned { (view.revision, None, None) }
+            else { (view.revision, view.context.clone(), view.foreground.clone()) }
+        };
+        let (rows, window_label) = {
+            let state = app.state::<Mutex<Session>>();
+            let session = state.lock().unwrap();
+            let registry = app.state::<Mutex<plugins::Registry>>();
+            let registry = registry.lock().unwrap();
+            let mut window_rows = Vec::new();
+            let mut window_label = None;
+            if let Some(window) = &foreground {
+                if context.is_none() {
+                    window_rows = catalog::window_directory_rows("", window);
+                    if !window_rows.is_empty() {
+                        window_label = window.directory.as_ref().map(|path| path.to_string_lossy().into_owned());
+                    }
+                }
+                window_rows.extend(registry.window_rows("", window, &session.prefs));
+                if !window_rows.is_empty() && window_label.is_none() {
+                    window_label = Some("窗口命令".into());
+                }
+            }
+            if context.is_none() && window_label.is_some() {
+                (window_rows, window_label)
+            } else {
+                let mut rows = registry.rows("", context.as_ref(), &session.prefs, &[]);
+                rows.extend(catalog::search(session.catalog.entries(), &session.prefs, "", context.as_ref()));
+                if context.is_some() {
+                    rows.extend(window_rows);
+                    (rows, window_label)
+                } else {
+                    let pinned = session.prefs.panel_pins.iter().filter_map(|key| rows.iter()
+                        .find(|row| row.key.as_ref() == Some(key)).cloned()).collect();
+                    (pinned, None)
+                }
+            }
+        };
+        let contextual = context.is_some() || window_label.is_some();
+        let display = rows.iter().enumerate().map(|(index, row)| DisplayRow {
+            id: if contextual { index.to_string() } else { row.key.clone().unwrap_or_else(|| index.to_string()) },
+            name: catalog::shorten(&row.title, 120),
+            subtitle: catalog::shorten(&row.detail, 140),
+            icon: row.icon.clone(),
+            icon_sources: row.icon.is_none().then(|| row.shell_icon_path().and_then(icons::sources)).flatten(),
+        }).collect();
+        let mut view = panel.content.lock().unwrap();
+        view.check_revision(version)?;
+        view.rows = rows;
+        Ok(Snapshot { revision: version, input: context.as_ref().map(ClipboardTag::from_payload), window_label, rows: display })
+    }).await.map_err(|_| "无法读取超级面板".to_string())?
+}
+
+#[tauri::command]
+pub async fn super_panel_execute(app: AppHandle, revision: u32, index: usize) -> Result<Outcome, String> {
+    let row = {
+        let panel = app.state::<Panel>();
+        let content = panel.content.lock().unwrap();
+        content.check_revision(revision)?;
+        content.rows.get(index).cloned().ok_or("找不到该命令")?
+    };
+    if matches!(row.action, catalog::Action::SaveImage(_)) {
+        if let Some(window) = app.get_webview_window(LABEL) { let _ = window.hide(); }
+    }
+    let result = execute_row(row, app.clone()).await?;
+    if result.hide {
+        if let Some(window) = app.get_webview_window(LABEL) { let _ = window.hide(); }
+        let _ = app.emit("catalog-loaded", ());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn super_panel_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn super_panel_show_main(app: AppHandle, window: tauri::WebviewWindow) {
+    let _ = window.hide();
+    window::show(&app);
+}
+
+pub(crate) fn toggle_pin(prefs: &mut Preferences, key: &str) -> Result<(), String> {
+    let position = prefs.panel_pins.iter().position(|item| item == key);
+    if position.is_none() && prefs.panel_pins.len() >= 80 {
+        return Err("超级面板最多固定 80 项".into());
+    }
+    prefs.update(|prefs| {
+        if let Some(position) = position {
+            prefs.panel_pins.remove(position);
+        } else {
+            prefs.panel_pins.insert(0, key.to_owned());
+        }
+    })
+}
+
+#[tauri::command]
+pub fn super_panel_unpin(app: AppHandle, revision: u32, index: usize) -> Result<(), String> {
+    let key = {
+        let panel = app.state::<Panel>();
+        let view = panel.content.lock().unwrap();
+        view.check_revision(revision)?;
+        view.rows.get(index).and_then(|row| row.key.clone()).ok_or("找不到该固定项")?
+    };
+    let state = app.state::<Mutex<Session>>();
+    let mut session = state.lock().unwrap();
+    if session.prefs.panel_pins.contains(&key) { toggle_pin(&mut session.prefs, &key)?; }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn super_panel_reorder(app: AppHandle, revision: u32, keys: Vec<String>) -> Result<(), String> {
+    let panel = app.state::<Panel>();
+    {
+        let view = panel.content.lock().unwrap();
+        view.check_revision(revision)?;
+        let current: std::collections::HashSet<&str> = view.rows.iter().filter_map(|row| row.key.as_deref()).collect();
+        if keys.len() != current.len() || keys.len() > 80
+            || keys.iter().map(String::as_str).collect::<std::collections::HashSet<_>>() != current
+        {
+            return Err("超级面板数据已刷新".into());
+        }
+    }
+    let state = app.state::<Mutex<Session>>();
+    let mut session = state.lock().unwrap();
+    if keys.iter().any(|key| !session.prefs.panel_pins.contains(key)) {
+        return Err("固定项列表已更新".into());
+    }
+    session.prefs.update(|prefs| {
+        let positions: Vec<_> = prefs.panel_pins.iter().enumerate()
+            .filter_map(|(index, key)| keys.contains(key).then_some(index))
+            .collect();
+        for (index, key) in positions.into_iter().zip(keys) {
+            prefs.panel_pins[index] = key;
+        }
+    })
+}

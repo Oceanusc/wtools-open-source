@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56">
+  <defs>
+    <linearGradient id="bezel" x1="10" y1="3" x2="45" y2="53" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9caabb" />
+      <stop offset="1" stop-color="#64788f" />
+    </linearGradient>
+    <radialGradient id="face" cx="18" cy="10" r="41" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2b3748" />
+      <stop offset="1" stop-color="#151f2c" />
+    </radialGradient>
+    <linearGradient id="letter" x1="18" y1="18" x2="39" y2="37" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" />
+      <stop offset=".43" stop-color="#e9f4ff" />
+      <stop offset="1" stop-color="#67cbf5" />
+    </linearGradient>
+  </defs>
+  <circle cx="28" cy="28" r="27" fill="url(#bezel)" stroke="#26313f" stroke-width=".8" />
+  <circle cx="28" cy="28" r="23.4" fill="url(#face)" stroke="#17212e" stroke-width="1" />
+  <path d="M16 19 21.5 37 28 25 34.5 37 40 19"
+    fill="none" stroke="url(#letter)" stroke-width="4.8"
+    stroke-linecap="round" stroke-linejoin="round" />
+</svg>

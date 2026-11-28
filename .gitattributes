@@ -1,0 +1,10 @@
+/.editorconfig text eol=lf
+/.gitattributes text eol=lf
+/ui/** text=auto eol=lf
+/src-tauri/src/** text=auto eol=lf
+/src-tauri/build.rs text eol=lf
+/src-tauri/tauri.conf.json text eol=lf
+/src-tauri/resources/*.json text eol=lf
+/src-tauri/capabilities/*.json text eol=lf
+/scripts/*.ps1 text eol=lf
+/.github/workflows/*.yml text eol=lf

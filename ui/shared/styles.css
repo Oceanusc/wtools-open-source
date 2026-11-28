@@ -1,0 +1,757 @@
+/* Ported from ZTools (MIT), a4d0459: src/renderer/src/style.css. */
+/* 全局禁用滚动条（只针对 html 和 body，不影响内部组件） */
+html,
+body {
+  overflow: hidden !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE and Edge */
+}
+
+/* 隐藏 body 的滚动条 */
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+:root {
+  --bg-color: #f4f4f4;
+  --bg-secondary: #f4f4f4;
+  --dialog-bg: light-dark(#f4f4f4, #303133);
+  --text-color: #333333;
+  --text-secondary: #616161;
+  --border-color: #e5e7eb;
+  --divider-color: rgba(0, 0, 0, 0.1);
+  --card-bg: #ffffff;
+  --control-bg: rgba(0, 0, 0, 0.035);
+  --control-border: rgba(0, 0, 0, 0.12);
+  --hover-bg: #f9fafb;
+  --active-bg: #ecfdf5;
+  --primary-color: #059669;
+  --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  --text-on-primary: #ffffff;
+  --highlight-color: #ea580c;
+}
+
+/* macOS 下使用透明背景 */
+.os-mac:root {
+  --bg-color: #f4f4f4ab;
+}
+
+/* Windows 下纯色与材质主题变量 */
+:root.os-windows {
+  --bg-color: light-dark(#f4f4f4, #303133);
+  --bg-secondary: var(--dialog-bg);
+  --dialog-bg: light-dark(#f4f4f4, #303133);
+  --text-color: light-dark(#333333, #f3f4f6);
+  --text-secondary: light-dark(#616161, #bfc0c3);
+  --search-placeholder: light-dark(#616161, #b8b8b8);
+  --card-bg: light-dark(#ffffff, #3a3a3c);
+  --control-bg: light-dark(#ffffff, #48484a);
+  --control-border: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.12));
+  --border-color: light-dark(#e5e7eb, #374151);
+  --divider-color: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+  --hover-bg: light-dark(
+    color-mix(in srgb, var(--primary-color) 12%, white),
+    color-mix(in srgb, var(--primary-color) 8%, #303133)
+  );
+  --active-bg: light-dark(
+    color-mix(in srgb, var(--primary-color) 20%, white),
+    color-mix(in srgb, var(--primary-color) 15%, #303133)
+  );
+}
+
+:root.os-windows[data-material='mica'] {
+  --bg-color: transparent;
+  --bg-secondary: transparent;
+  --card-bg: light-dark(rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.06));
+  --control-bg: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.08));
+  --hover-bg: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.06));
+  --active-bg: light-dark(
+    color-mix(in srgb, var(--primary-color) 16%, rgba(255, 255, 255, 0.7)),
+    color-mix(in srgb, var(--primary-color) 18%, rgba(48, 49, 51, 0.6))
+  );
+}
+
+:root.os-windows[data-material='acrylic'] {
+  --bg-color: transparent;
+  --bg-secondary: transparent;
+  --card-bg: light-dark(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0.05));
+  --control-bg: light-dark(rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.08));
+  --hover-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06));
+  --active-bg: light-dark(
+    color-mix(in srgb, var(--primary-color) 16%, rgba(255, 255, 255, 0.6)),
+    color-mix(in srgb, var(--primary-color) 18%, rgba(48, 49, 51, 0.55))
+  );
+}
+
+/* 主题色定义 - 亮色模式 */
+:root,
+:root.theme-green {
+  --primary-color: #059669;
+}
+
+:root.theme-blue {
+  --primary-color: #0284c7;
+}
+
+:root.theme-purple {
+  --primary-color: #7c3aed;
+}
+
+:root.theme-orange {
+  --primary-color: #ea580c;
+}
+
+:root.theme-red {
+  --primary-color: #dc2626;
+}
+
+:root.theme-pink {
+  --primary-color: #db2777;
+}
+
+@media (prefers-color-scheme: dark) {
+
+:root[data-theme="system"] {
+    --bg-color: #303133;
+    --text-color: #f3f4f6;
+    --text-secondary: #bfc0c3;
+    --border-color: #374151;
+    --divider-color: rgba(255, 255, 255, 0.1);
+    --control-bg: rgba(255, 255, 255, 0.04);
+    --hover-bg: #374151;
+    --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    --text-on-primary: #ffffff;
+    --highlight-color: #fb923c;
+  }
+
+  /* macOS 暗色模式下使用透明背景 */
+
+:root[data-theme="system"].os-mac:root {
+    --bg-color: #303133ab;
+  }
+
+  /* Windows 暗色模式下根据 data-material 属性应用不同材质样式 */
+
+:root[data-theme="system"].os-windows[data-material='mica']:root {
+    --bg-color: transparent;
+    --bg-secondary: transparent;
+    --card-bg: rgba(255, 255, 255, 0.04);
+    --control-bg: rgba(255, 255, 255, 0.08);
+    --control-border: rgba(255, 255, 255, 0.12);
+    --hover-bg: rgba(255, 255, 255, 0.05);
+    --active-bg: rgba(52, 211, 153, 0.16);
+    --divider-color: rgba(255, 255, 255, 0.08);
+    --highlight-color: rgba(251, 146, 60, 0.85);
+  }
+
+:root[data-theme="system"].os-windows[data-material='acrylic'] {
+    --bg-color: transparent;
+    --bg-secondary: transparent;
+    --card-bg: rgba(255, 255, 255, 0.04);
+    --control-bg: rgba(255, 255, 255, 0.08);
+    --hover-bg: rgba(255, 255, 255, 0.05);
+    --active-bg: rgba(52, 211, 153, 0.16);
+    --divider-color: rgba(255, 255, 255, 0.06);
+    --control-border: rgba(255, 255, 255, 0.15);
+    --highlight-color: rgba(251, 146, 60, 0.85);
+  }
+
+  /* 主题色定义 - 暗色模式 */
+  /* 主题色定义 - 暗色模式 */
+
+:root[data-theme="system"].theme-blue {
+    --primary-color: #38bdf8;
+  }
+
+:root[data-theme="system"].theme-purple {
+    --primary-color: #a78bfa;
+  }
+
+:root[data-theme="system"].theme-green {
+    --primary-color: #34d399;
+  }
+
+:root[data-theme="system"].theme-orange {
+    --primary-color: #fb923c;
+  }
+
+:root[data-theme="system"].theme-red {
+    --primary-color: #f87171;
+  }
+
+:root[data-theme="system"].theme-pink {
+    --primary-color: #f472b6;
+  }
+
+}
+
+:root[data-theme="dark"] {
+    --bg-color: #303133;
+    --text-color: #f3f4f6;
+    --text-secondary: #bfc0c3;
+    --border-color: #374151;
+    --divider-color: rgba(255, 255, 255, 0.1);
+    --control-bg: rgba(255, 255, 255, 0.04);
+    --hover-bg: #374151;
+    --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    --text-on-primary: #ffffff;
+    --highlight-color: #fb923c;
+  }
+
+  /* macOS 暗色模式下使用透明背景 */
+
+:root[data-theme="dark"].os-mac:root {
+    --bg-color: #303133ab;
+  }
+
+  /* Windows 暗色模式下根据 data-material 属性应用不同材质样式 */
+
+:root[data-theme="dark"].os-windows[data-material='mica']:root {
+    --bg-color: transparent;
+    --bg-secondary: transparent;
+    --card-bg: rgba(255, 255, 255, 0.04);
+    --control-bg: rgba(255, 255, 255, 0.08);
+    --control-border: rgba(255, 255, 255, 0.12);
+    --hover-bg: rgba(255, 255, 255, 0.05);
+    --active-bg: rgba(52, 211, 153, 0.16);
+    --divider-color: rgba(255, 255, 255, 0.08);
+    --highlight-color: rgba(251, 146, 60, 0.85);
+  }
+
+:root[data-theme="dark"].os-windows[data-material='acrylic'] {
+    --bg-color: transparent;
+    --bg-secondary: transparent;
+    --card-bg: rgba(255, 255, 255, 0.04);
+    --control-bg: rgba(255, 255, 255, 0.08);
+    --hover-bg: rgba(255, 255, 255, 0.05);
+    --active-bg: rgba(52, 211, 153, 0.16);
+    --divider-color: rgba(255, 255, 255, 0.06);
+    --control-border: rgba(255, 255, 255, 0.15);
+    --highlight-color: rgba(251, 146, 60, 0.85);
+  }
+
+  /* 主题色定义 - 暗色模式 */
+  /* 主题色定义 - 暗色模式 */
+
+:root[data-theme="dark"].theme-blue {
+    --primary-color: #38bdf8;
+  }
+
+:root[data-theme="dark"].theme-purple {
+    --primary-color: #a78bfa;
+  }
+
+:root[data-theme="dark"].theme-green {
+    --primary-color: #34d399;
+  }
+
+:root[data-theme="dark"].theme-orange {
+    --primary-color: #fb923c;
+  }
+
+:root[data-theme="dark"].theme-red {
+    --primary-color: #f87171;
+  }
+
+:root[data-theme="dark"].theme-pink {
+    --primary-color: #f472b6;
+  }
+
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* 注意：html 和 body 的 overflow 设置已在文件开头全局定义 */
+
+body {
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--bg-color);
+  color: var(--text-color);
+
+  /* 使用 color-mix 计算 hover 和 light-bg */
+  /* 必须定义在 body 上，以便在 theme-xxx 类改变 --primary-color 时重新计算 */
+  --primary-hover: color-mix(in srgb, var(--primary-color), black 10%);
+  --primary-light-bg: color-mix(in srgb, var(--primary-color), white 80%);
+}
+
+/* Windows 下恢复原生 ClearType 字体渲染，避免 WebView2 灰度抗锯齿导致细笔画发灰发虚 */
+:root.os-windows body {
+  -webkit-font-smoothing: auto;
+}
+
+/* 未指定窗口材质时使用主题色。 */
+html:not(.os-windows[data-material]) body {
+  --active-bg: color-mix(in srgb, var(--primary-color) 20%, white);
+  --hover-bg: color-mix(in srgb, var(--primary-color) 12%, white);
+}
+
+/* 文本选择样式 - 使用主题色 */
+::selection {
+  background: color-mix(in srgb, var(--primary-color) 35%, white);
+  color: var(--text-color);
+}
+
+::-moz-selection {
+  background: color-mix(in srgb, var(--primary-color) 35%, white);
+  color: var(--text-color);
+}
+
+#app {
+  overflow: hidden !important; /* 完全隐藏滚动条 */
+  max-width: 100%; /* 限制最大宽度 */
+  height: 100%;
+}
+
+/* Windows 11 圆角支持（无边框窗口） */
+.os-windows #app {
+  border-radius: 8px; /* Windows 11 默认圆角 */
+  overflow: hidden;
+}
+
+.os-windows body {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+@media (prefers-color-scheme: dark) {
+
+:root[data-theme="system"] body {
+    /* 暗色模式下的计算逻辑 */
+    --primary-hover: color-mix(in srgb, var(--primary-color), white 10%);
+    --primary-light-bg: color-mix(in srgb, var(--primary-color), transparent 92%);
+  }
+
+  /* 暗色模式下默认的 active-bg 和 hover-bg（非 Windows 材质模式） */
+
+html[data-theme="system"]:not(.os-windows[data-material]) body {
+    --active-bg: color-mix(in srgb, var(--primary-color) 12%, #303133);
+    --hover-bg: color-mix(in srgb, var(--primary-color) 5%, #303133);
+  }
+
+  /* 暗色模式下的文本选择样式 */
+
+:root[data-theme="system"] ::selection {
+    background: color-mix(in srgb, var(--primary-color) 40%, #303133);
+    color: var(--text-color);
+  }
+
+:root[data-theme="system"] ::-moz-selection {
+    background: color-mix(in srgb, var(--primary-color) 40%, #303133);
+    color: var(--text-color);
+  }
+
+}
+
+:root[data-theme="dark"] body {
+    /* 暗色模式下的计算逻辑 */
+    --primary-hover: color-mix(in srgb, var(--primary-color), white 10%);
+    --primary-light-bg: color-mix(in srgb, var(--primary-color), transparent 92%);
+  }
+
+  /* 暗色模式下默认的 active-bg 和 hover-bg（非 Windows 材质模式） */
+
+html[data-theme="dark"]:not(.os-windows[data-material]) body {
+    --active-bg: color-mix(in srgb, var(--primary-color) 12%, #303133);
+    --hover-bg: color-mix(in srgb, var(--primary-color) 5%, #303133);
+  }
+
+  /* 暗色模式下的文本选择样式 */
+
+:root[data-theme="dark"] ::selection {
+    background: color-mix(in srgb, var(--primary-color) 40%, #303133);
+    color: var(--text-color);
+  }
+
+:root[data-theme="dark"] ::-moz-selection {
+    background: color-mix(in srgb, var(--primary-color) 40%, #303133);
+    color: var(--text-color);
+  }
+
+
+/*
+ * 全局滚动条样式优化
+ * 注意：插件 WebContentsView 的滚动条样式在 src/main/core/globalStyles.ts 中定义
+ * 两者应保持一致
+ */
+::-webkit-scrollbar {
+  width: 6px !important;
+  height: 6px !important;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 3px !important;
+  transition: background 0.2s ease !important;
+}
+
+/* 全局滚动条样式优化 - 亮色模式 */
+@media (prefers-color-scheme: light) {
+
+:root[data-theme="system"] ::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.08) !important;
+  }
+
+:root[data-theme="system"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.15) !important;
+  }
+
+:root[data-theme="system"] ::-webkit-scrollbar-thumb:active {
+    background: rgba(0, 0, 0, 0.25) !important;
+  }
+
+}
+
+:root[data-theme="light"] ::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.08) !important;
+  }
+
+:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.15) !important;
+  }
+
+:root[data-theme="light"] ::-webkit-scrollbar-thumb:active {
+    background: rgba(0, 0, 0, 0.25) !important;
+  }
+
+
+/* 全局滚动条样式优化 - 暗色模式 */
+@media (prefers-color-scheme: dark) {
+
+:root[data-theme="system"] ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.1) !important;
+  }
+
+:root[data-theme="system"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.2) !important;
+  }
+
+:root[data-theme="system"] ::-webkit-scrollbar-thumb:active {
+    background: rgba(255, 255, 255, 0.35) !important;
+  }
+
+}
+
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.1) !important;
+  }
+
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.2) !important;
+  }
+
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb:active {
+    background: rgba(255, 255, 255, 0.35) !important;
+  }
+
+
+/* Manual appearance follows the selected theme on the Windows host. */
+:root { color-scheme: light dark; --text-color-secondary: var(--text-secondary); }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+:root {
+  --danger-color: light-dark(#b91c1c, #fca5a5);
+}
+button, input, select { font: inherit; color: inherit; }
+button { background: transparent; border: 0; cursor: pointer; }
+button:disabled { color: var(--text-secondary); cursor: default; opacity: .7; }
+:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.control-btn {
+  border: 1.5px solid var(--control-border);
+  border-radius: 6px;
+  padding: 5px 14px;
+  min-height: 32px;
+  background: var(--control-bg);
+  color: var(--text-color);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+.control-btn:not(:disabled):hover {
+  background: var(--hover-bg);
+  border-color: color-mix(in srgb, var(--primary-color), black 15%);
+  color: var(--primary-color);
+}
+.control-btn:not(:disabled):active {
+  background: var(--active-bg);
+}
+.control-btn.primary {
+  background: color-mix(in srgb, var(--primary-color), black 8%);
+  color: var(--text-on-primary);
+  border-color: color-mix(in srgb, var(--primary-color), black 8%);
+}
+.control-btn.primary:not(:disabled):hover {
+  background: color-mix(in srgb, var(--primary-color), black 18%);
+  border-color: color-mix(in srgb, var(--primary-color), black 18%);
+  color: var(--text-on-primary);
+}
+.control-btn.danger { color: var(--danger-color); }
+.control-btn.danger:not(:disabled):hover {
+  border-color: var(--danger-color);
+  color: var(--danger-color);
+}
+.control-btn.with-action-icon, .menu button { display: flex; align-items: center; gap: 8px; }
+select { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 5px; min-height: 29px; padding: 3px 6px; }
+.inset-select { appearance: base-select; align-items: center; gap: 10px; padding-inline: 10px; }
+.inset-select:disabled { opacity: .48; }
+dialog { color: var(--text-color); background: var(--dialog-bg); border: 1px solid var(--border-color); border-radius: 8px; max-width: min(500px, 87vw); }
+dialog::backdrop { background: #0007; }
+.dialog-actions { justify-content: flex-end; gap: 6px; }
+.license-text { white-space: pre-wrap; max-height: 43vh; overflow: auto; color: var(--text-secondary); }
+
+.card {
+  border: 1px solid var(--divider-color);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--card-bg);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.card:hover { background: var(--hover-bg); }
+
+/* Segmented tabs (ZTools style) */
+.tab-group {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--control-bg);
+  padding: 3px;
+  border-radius: 8px;
+}
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-radius: 6px;
+  transition: all 0.2s ease;
+}
+.tab-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text-color);
+}
+.tab-btn.active {
+  background: var(--active-bg);
+  color: var(--primary-color);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.tab-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: var(--control-bg);
+  border-radius: 10px;
+  min-width: 18px;
+  text-align: center;
+}
+.tab-btn.active .tab-count {
+  background: color-mix(in srgb, var(--primary-color) 16%, transparent);
+  color: var(--primary-color);
+}
+
+/* Empty state (ZTools style) */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  gap: 8px;
+}
+.empty-icon {
+  color: var(--text-secondary);
+  opacity: 0.45;
+  margin-bottom: 6px;
+}
+.empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-color);
+  margin: 0;
+}
+.empty-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+dialog { margin: auto; padding: 16px; }
+dialog p, dialog h2, dialog pre { margin-bottom: 12px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.settings-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.settings-window > .search-box-wrapper { border-bottom: 1px solid var(--divider-color); }
+.setting-hone { flex: 1; min-height: 0; display: flex; }
+.setting-hone-menu { height: 100%; min-height: 0; }
+.setting-hone-content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+
+/* 左侧菜单 */
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  height: 100%;
+  border-right: 1px solid var(--divider-color);
+  min-height: 0;
+}
+
+.settings-back { padding: 8px; border-top: 1px solid var(--divider-color); }
+.settings-back .menu-item { color: var(--text-secondary); margin-bottom: 0; }
+
+.menu-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.settings-menu-group { display: flex; flex-direction: column; }
+.settings-menu-group + .settings-menu-group { margin-top: 0; }
+
+.menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  gap: 10px;
+  margin-bottom: 6px;
+  color: var(--text-color);
+  text-align: left;
+  font-size: 14px;
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+.menu-item:hover {
+  background: var(--hover-bg);
+}
+
+.menu-item[aria-current="page"] {
+  background: var(--active-bg);
+  color: var(--primary-color);
+  font-weight: 500;
+}
+
+.menu-icon { width: 18px; font-size: 18px; text-align: center; }
+.history-retention {
+  width: 80px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1.5px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--text-color);
+  font-size: 13px;
+  transition: all 0.2s ease;
+}
+.history-retention:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--primary-color), black 15%);
+  background: var(--active-bg);
+}
+.empty { padding: 40px; text-align: center; font-size: 14px; color: var(--text-secondary); }
+.menu {
+  position: absolute; z-index: 20; top: var(--menu-top); right: 12px; min-width: 150px; display: grid;
+  max-height: calc(100vh - var(--menu-top) - 12px); overflow-y: auto;
+  padding: 4px; font-size: 14px; border: 1px solid var(--border-color); border-radius: 8px;
+  background: var(--bg-secondary); box-shadow: 0 6px 16px #0003;
+}
+.menu button { text-align: left; padding: 7px 10px; border-radius: 5px; white-space: nowrap; }
+.menu button:hover { background: var(--hover-bg); }
+.icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; }
+.notice {
+  position: absolute; z-index: 30; right: 12px; bottom: 12px; max-width: calc(100% - 24px);
+  background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px;
+  padding: 8px 12px; font-size: 13px;
+}
+.notice.error { color: var(--danger-color); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+
+.menu-icon svg, .control-icon svg { display: block; width: 1em; height: 1em; }
+.back-btn .control-icon { font-size: 18px; }
+.refresh-btn .control-icon { font-size: 14px; }
+
+/* ZTools GeneralSetting.vue layout. */
+.content-panel {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px;
+  background: var(--bg-secondary);
+}
+
+/* 设置分组 */
+.setting-group {
+  margin-bottom: 28px;
+}
+
+.setting-group:last-child {
+  margin-bottom: 0;
+}
+
+.setting-group-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary-color);
+  margin: 0 0 4px 0;
+  line-height: 1.4;
+}
+
+/* 设置项 */
+.setting-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--divider-color);
+}
+
+.setting-group .setting-item:last-child {
+  border-bottom: none;
+}
+
+.setting-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.setting-label > span:first-child {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-color);
+}
+
+.setting-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.setting-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

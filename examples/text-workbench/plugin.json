@@ -1,0 +1,30 @@
+{
+  "name": "wtools-text-workbench",
+  "title": "文本工坊",
+  "version": "1.1.0",
+  "description": "清理多余空格、按行去重和统计文本。",
+  "author": "WTools",
+  "main": "index.html",
+  "pluginSetting": {
+    "width": 760,
+    "height": 570,
+    "minWidth": 410,
+    "minHeight": 300
+  },
+  "features": [
+    {
+      "code": "text-workbench",
+      "cmds": [
+        "文本工坊",
+        "text workbench",
+        { "type": "over", "label": "用文本工坊处理", "minLength": 1, "maxLength": 50000 }
+      ]
+    },
+    {
+      "code": "text-stats",
+      "explain": "文本统计",
+      "mainPush": true,
+      "cmds": ["文本统计", "text stats"]
+    }
+  ]
+}

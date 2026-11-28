@@ -1,0 +1,10 @@
+pub(crate) mod appearance;
+pub(crate) mod general;
+pub(crate) mod http_service;
+pub(crate) mod config;
+pub(crate) mod data;
+pub(crate) mod debug;
+pub(crate) mod integrations;
+pub(crate) mod shortcuts;
+pub(crate) mod preferences;
+pub(crate) mod tasks;

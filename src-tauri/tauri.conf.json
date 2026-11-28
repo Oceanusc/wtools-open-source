@@ -1,0 +1,102 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WTools",
+  "version": "0.7.0",
+  "identifier": "local.wtools.launcher",
+  "build": {
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../ui-dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "url": "windows/main/index.html",
+        "title": "WTools",
+        "width": 800,
+        "height": 58,
+        "minHeight": 44,
+        "resizable": false,
+        "maximizable": false,
+        "visible": false,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
+      },
+      {
+        "label": "super-panel",
+        "url": "windows/super-panel/index.html",
+        "title": "超级面板",
+        "width": 250,
+        "height": 400,
+        "resizable": false,
+        "maximizable": false,
+        "visible": false,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
+      },
+      {
+        "label": "local-search",
+        "url": "windows/local-search/index.html",
+        "create": false,
+        "title": "本地搜索 · WTools",
+        "width": 920,
+        "height": 670,
+        "minWidth": 700,
+        "minHeight": 420,
+        "center": true
+      },
+      {
+        "label": "floating-ball",
+        "url": "windows/floating-ball/index.html",
+        "title": "WTools 悬浮球",
+        "width": 56,
+        "height": 56,
+        "minWidth": 56,
+        "minHeight": 56,
+        "maxWidth": 56,
+        "maxHeight": 56,
+        "resizable": false,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "focus": false,
+        "focusable": false,
+        "visible": false,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installMode": "both",
+        "languages": [
+          "SimpChinese"
+        ]
+      }
+    }
+  }
+}

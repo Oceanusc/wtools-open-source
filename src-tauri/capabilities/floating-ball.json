@@ -1,0 +1,10 @@
+{
+  "identifier": "floating-ball",
+  "description": "Permissions for the bundled floating launcher button",
+  "windows": ["floating-ball"],
+  "permissions": [
+    "allow-show-from-floating-ball",
+    "allow-show-floating-ball-menu",
+    "core:window:allow-start-dragging"
+  ]
+}

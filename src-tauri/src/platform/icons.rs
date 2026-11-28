@@ -1,0 +1,254 @@
+use crate::platform::shell;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    mem::size_of,
+    path::Path,
+    ptr::null_mut,
+    sync::{LazyLock, Mutex},
+};
+use windows::Win32::UI::{
+    Controls::IImageList,
+    Shell::{SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO},
+};
+use windows_sys::Win32::{
+    Graphics::Gdi::*,
+    Storage::FileSystem::GetDriveTypeW,
+    System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+    UI::{
+        Controls::{ImageList_GetIcon, ImageList_GetIconSize, HIMAGELIST, ILD_TRANSPARENT},
+        Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX},
+        WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON},
+    },
+};
+
+#[derive(Clone, Serialize)]
+pub struct IconSource {
+    width: i32,
+    url: String,
+}
+
+type IconCache = HashMap<String, Option<Vec<IconSource>>>;
+static CACHE: LazyLock<Mutex<IconCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn file_icon(path: &str) -> Option<String> {
+    let sources = sources(path)?;
+    sources.iter().find(|source| source.width >= 48)
+        .or_else(|| sources.last()).map(|source| source.url.clone())
+}
+
+pub fn sources(path: &str) -> Option<Vec<IconSource>> {
+    if let Some(icon) = CACHE.lock().unwrap().get(path) {
+        return icon.clone();
+    }
+    let icon = if path.starts_with("shell:") {
+        shell::with_id_list(path, |id| unsafe {
+            shell_icon(id.cast(), SHGFI_PIDL)
+        })
+        .ok()
+        .flatten()
+    } else {
+        local_file_icon(path)
+    };
+    let mut cache = CACHE.lock().unwrap();
+    if cache.len() >= 512 {
+        cache.clear();
+    }
+    cache.insert(path.to_owned(), icon.clone());
+    icon
+}
+
+fn local_file_icon(path: &str) -> Option<Vec<IconSource>> {
+    use std::path::{Component, Prefix};
+    let p = Path::new(path);
+    let Some(Component::Prefix(prefix)) = p.components().next() else {
+        return None;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return None;
+    };
+    if !p.is_absolute()
+        || path.contains('\0')
+        || p.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("url"))
+    {
+        return None;
+    }
+    let drive = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
+    // Files on a mapped share should not delay the launcher's icon lookup.
+    if unsafe { GetDriveTypeW(drive.as_ptr()) } != 3 {
+        return None;
+    }
+
+    let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    unsafe {
+        let apartment = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
+        let icon = shell_icon(name.as_ptr(), 0);
+        if apartment >= 0 {
+            CoUninitialize();
+        }
+        icon
+    }
+}
+
+unsafe fn shell_icon(source: *const u16, flags: u32) -> Option<Vec<IconSource>> {
+    let mut info: SHFILEINFOW = std::mem::zeroed();
+    let result = SHGetFileInfoW(
+        source,
+        0,
+        &mut info,
+        size_of::<SHFILEINFOW>() as u32,
+        flags | SHGFI_SYSICONINDEX,
+    ) as HIMAGELIST;
+    if result == 0 {
+        return None;
+    }
+
+    // Keep each native size so the launcher can pick one for its current monitor.
+    let mut sources = Vec::with_capacity(3);
+    let (mut width, mut height) = (0, 0);
+    if ImageList_GetIconSize(result, &mut width, &mut height) != 0 {
+        let icon = ImageList_GetIcon(result, info.iIcon, ILD_TRANSPARENT);
+        if let Some(url) = encode_icon(icon, width, height, false) {
+            sources.push(IconSource { width, url });
+        }
+    }
+    for size in [SHIL_EXTRALARGE, SHIL_JUMBO] {
+        let Ok(list) = SHGetImageList::<IImageList>(size as i32) else {
+            continue;
+        };
+        let (mut width, mut height) = (0, 0);
+        if list.GetIconSize(&mut width, &mut height).is_err()
+            || sources.iter().any(|source| source.width == width)
+        {
+            continue;
+        }
+        if let Ok(icon) = list.GetIcon(info.iIcon, ILD_TRANSPARENT) {
+            if let Some(url) = encode_icon(icon.0, width, height, size == SHIL_JUMBO) {
+                sources.push(IconSource { width, url });
+            }
+        }
+    }
+    sources.sort_unstable_by_key(|source| source.width);
+    (!sources.is_empty()).then_some(sources)
+}
+
+unsafe fn encode_icon(icon: HICON, width: i32, height: i32, jumbo: bool) -> Option<String> {
+    if icon.is_null() {
+        return None;
+    }
+    let pixels = render(icon, width, height);
+    DestroyIcon(icon);
+    let rgba = pixels?;
+    if jumbo && !has_jumbo_artwork(&rgba, width as usize, height as usize) {
+        return None;
+    }
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&rgba).ok()?;
+        writer.finish().ok()?;
+    }
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(png)))
+}
+
+fn has_jumbo_artwork(rgba: &[u8], width: usize, height: usize) -> bool {
+    // Some icons have only a small image in a transparent 256px tile.
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+        if pixel[3] > 32 {
+            let (x, y) = (index % width, index / width);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    right.saturating_sub(left) >= width / 2 || bottom.saturating_sub(top) >= height / 2
+}
+
+unsafe fn render(icon: HICON, width: i32, height: i32) -> Option<Vec<u8>> {
+    if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
+        return None;
+    }
+    let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() {
+        return None;
+    }
+    let mut format: BITMAPINFO = std::mem::zeroed();
+    let header = &mut format.bmiHeader;
+    header.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    header.biWidth = width;
+    header.biHeight = -height;
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    header.biCompression = BI_RGB;
+    let mut pixels = null_mut();
+    let bitmap = CreateDIBSection(dc, &format, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+    if bitmap.is_null() || pixels.is_null() {
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+        return None;
+    }
+
+    let old = SelectObject(dc, bitmap);
+    if old.is_null() {
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        return None;
+    }
+    let image = (|| {
+        let raw = pixels.cast::<u8>();
+        let len = width as usize * height as usize * 4;
+        // Compositing on black and white recovers transparency for legacy mask icons too.
+        let draw = |background: u8| {
+            std::ptr::write_bytes(raw, background, len);
+            if DrawIconEx(
+                dc,
+                0,
+                0,
+                icon,
+                width,
+                height,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            ) == 0
+            {
+                return None;
+            }
+            GdiFlush();
+            Some(std::slice::from_raw_parts(raw, len).to_vec())
+        };
+        let black = draw(0)?;
+        let white = draw(255)?;
+        let mut rgba = Vec::with_capacity(len);
+        for (black, white) in black.chunks_exact(4).zip(white.chunks_exact(4)) {
+            let background = (0..3)
+                .map(|c| white[c].saturating_sub(black[c]))
+                .max()
+                .unwrap();
+            let alpha = 255 - u16::from(background);
+            for c in [2, 1, 0] {
+                rgba.push(
+                    (u16::from(black[c]) * 255)
+                        .checked_div(alpha)
+                        .unwrap_or(0)
+                        .min(255) as u8,
+                );
+            }
+            rgba.push(alpha as u8);
+        }
+        Some(rgba)
+    })();
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    image
+}

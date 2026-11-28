@@ -1,0 +1,72 @@
+import { onMounted, onUnmounted, ref } from "vue";
+
+export function useColorScheme() {
+  const preference = window.matchMedia("(prefers-color-scheme: dark)");
+  const root = document.documentElement;
+  const read = () => root.dataset.theme === "dark" || (root.dataset.theme === "system" && preference.matches);
+  const isDark = ref(read());
+  const update = () => { isDark.value = read(); };
+  const observer = new MutationObserver(update);
+  onMounted(() => {
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    preference.addEventListener("change", update);
+  });
+  onUnmounted(() => {
+    observer.disconnect();
+    preference.removeEventListener("change", update);
+  });
+  return { isDark };
+}
+
+const noAdaptation = { isSimpleIcon: false, mainColor: null, isDark: false, needsAdaptation: false };
+const cache = new Map();
+
+// WebView2 supplies the pixels in place of Electron nativeImage.
+export async function analyzeImage(src) {
+  if (!src || /^https:/.test(src)) return noAdaptation;
+  if (cache.has(src)) return cache.get(src);
+  const image = new Image();
+  image.src = src;
+  try { await image.decode(); } catch { return noAdaptation; }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.min(40, image.naturalWidth);
+  canvas.height = Math.min(40, image.naturalHeight);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context || !canvas.width || !canvas.height) return noAdaptation;
+  context.imageSmoothingEnabled = false;
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  const colors = new Map();
+  let opaque = 0;
+  let main = 0;
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] <= 20) continue;
+    opaque++;
+    const color = data[i] * 65536 + data[i + 1] * 256 + data[i + 2];
+    const current = (colors.get(color) || 0) + 1;
+    colors.set(color, current);
+    if (current > count) { main = color; count = current; }
+  }
+  let result = noAdaptation;
+  if (opaque > 20 && opaque / (data.length / 4) < 0.9) {
+    const r = main >> 16;
+    const g = (main >> 8) & 255;
+    const b = main & 255;
+    let similar = 0;
+    for (const [color, weight] of colors) {
+      const distance = Math.hypot((color >> 16) - r, ((color >> 8) & 255) - g, (color & 255) - b);
+      if (distance < 30) similar += weight;
+    }
+    if (similar / opaque > 0.85) {
+      result = {
+        isSimpleIcon: true, needsAdaptation: true,
+        isDark: (0.299 * r + 0.587 * g + 0.114 * b) < 127.5,
+        mainColor: "#" + main.toString(16).padStart(6, "0"),
+      };
+    }
+  }
+  if (cache.size >= 256) cache.clear();
+  cache.set(src, result);
+  return result;
+}
