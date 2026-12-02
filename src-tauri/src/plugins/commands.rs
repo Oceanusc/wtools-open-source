@@ -31,10 +31,15 @@ pub(super) fn notify(app: &AppHandle) {
 }
 
 pub(super) fn close(app: &AppHandle, id: &str) {
+    super::notifications::cancel(id);
+    runtime::windows::cleanup(app, &runtime::label(id));
+    super::files::cleanup(id);
+    runtime::screenshot::cleanup(app, &runtime::label(id));
     if let Some(window) = app.get_webview_window(&runtime::todo_sticky_label(&runtime::label(id))) {
         let _ = window.destroy();
     }
     if let Some(window) = app.get_webview_window(&runtime::label(id)) {
+        runtime::events::lifecycle(app, window.label(), "close");
         let _ = window.destroy();
     }
 }
@@ -44,6 +49,7 @@ pub fn stop_all(app: &AppHandle) -> Result<(), String> {
     let mut result = Ok(());
     for label in state.labels() {
         if let Some(window) = app.get_webview_window(&label) {
+            runtime::events::lifecycle(app, &label, "close");
             if let Err(error) = window.destroy() {
                 result = Err(format!("无法关闭插件窗口：{error}"));
             }

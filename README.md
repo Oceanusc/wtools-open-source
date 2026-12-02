@@ -2,7 +2,7 @@
 
 WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称、拼音或首字母查找应用和系统设置，通过 Everything 搜索本地文件，还提供剪贴板历史、超级面板和独立的 Web 插件窗口。
 
-当前源码版本为 **0.7.0**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
+当前源码版本为 **0.8.0**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
 
 使用问题和功能建议可提交到 [GitHub Issues](https://github.com/Oceanusc/wtools-open-source/issues)。
 
@@ -23,7 +23,7 @@ WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称�
 | 剪贴板 | 在启动器按 **Ctrl+V** 粘贴文本、图片或文件，查看相应操作。搜索「剪贴板」可打开历史，按类型筛选、收藏、复制或粘贴回原窗口。 |
 | 超级面板 | 在「通用设置 → 超级面板」开启鼠标触发。面板显示固定项，也会根据剪贴板和前台窗口提供可用操作。 |
 | 唤醒方式 | 在「通用设置」修改呼出快捷键，支持组合键和双击修饰键。在「唤醒与托盘」设置悬浮球、全屏热键和唤醒黑名单。右键悬浮球可打开设置、隐藏悬浮球、重启或退出。 |
-| 本地 HTTP 服务 | 在「设置中心 → HTTP 服务」启用回环地址上的状态接口。配置 Token 后，请求需携带 `Authorization: Bearer <Token>`。修改配置会重新启动监听器，端口占用时显示错误。 |
+| 本地 HTTP 服务 | 在「设置中心 → HTTP 服务」启用回环地址上的状态接口。配置 Token 后，请求需携带 `Authorization: Bearer <Token>`。可另行开启「提供插件 MCP 工具」，通过 `/mcp` 供本机 AI 客户端调用；MCP 必须设置 Token，默认关闭。修改配置会重新启动监听器，端口占用时显示错误。 |
 
 「定时任务」在 WTools 运行期间按本机时间执行五字段 Cron，支持数字、`*`、范围、逗号和步长，星期 `0` 或 `7` 为周日。目标填写唯一匹配的指令名、别名或「所有指令」中的指令 ID。每个任务在同一分钟至多触发一次，执行期间跳过重叠触发，关闭应用期间错过的时间点跳过。任务配置在保存时预解析；没有启用任务时等待配置通知，有任务时按分钟边界检查，避免每秒后台轮询。任务列表显示最近执行时间和结果，失败后等待下一次匹配时间。日期与星期同时指定时，任意一个匹配即可。[Cron 字段规则](https://man7.org/linux/man-pages/man5/crontab.5.html)
 
@@ -41,7 +41,17 @@ WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称�
 - **搜索栏推送**。对于声明推送功能的插件，可在已安装详情打开「搜索栏推送」，并在聚合模式查询。以文本工坊为例，输入「文本统计 你好」会显示「2 字符 · 1 行」。
 - **自定义目录**。自行编译宿主时可用环境变量 `WTOOLS_PLUGIN_MARKET_URL` 指定 HTTPS 目录文件地址。GitHub Actions 可使用同名仓库变量。[目录格式](docs/guide.md#配置官方插件目录)
 
-普通 Web 插件通过 `window.wtools` 使用公开 API，包括通过 `getFileIcon(path)` 读取本机应用或文件图标、通过 `shellShowItemInFolder(path)` 在资源管理器中定位文件。[公开 API](docs/wtools-plugin-ai-guide.md#公开-api-参考)。备忘录、hosts 切换、ToDo 待办、进程与端口管理、网页快开在 WTools 中使用各自的原生接口，正式安装包由宿主验证官方签名。[原生接口与签名](docs/wtools-plugin-ai-guide.md#宿主隔离与官方原生接口)
+普通 Web 插件通过 `window.wtools` 使用公开 API，包括文件选择及授权目录读写、插件私有目录、PNG 图片剪贴板、当前窗口控制和包内子窗口。插件数据库由宿主持久化，自动导入旧存储，更新/删除文档通过 `_rev` 检查冲突。文件、子窗口、图片剪贴板及宿主持久化数据库要求 0.7.1 或更新版本。另有 `getFileIcon(path)` 读取本机图标、`shellShowItemInFolder(path)` 定位文件。[公开 API](docs/wtools-plugin-ai-guide.md#公开-api-参考) · [TypeScript 类型](types/wtools.d.ts)。备忘录、hosts 切换、ToDo 待办、进程与端口管理、网页快开、截图工具使用各自的原生接口，正式安装包由宿主验证官方签名。[原生接口与签名](docs/wtools-plugin-ai-guide.md#宿主隔离与官方原生接口)
+
+插件可用 `onPluginReady` 完成异步初始化、用 `onPluginOut` 暂停后台工作，通过 `hasCapability` / `getCapabilities` 判断宿主能力及当前许可。子窗口提供就绪等待、消息排队、请求响应和关闭通知；`db.onChanged` 在文档/设置写盘后通知同一插件的窗口。新通用接口提供机器可读的错误码，数据库冲突仍作为返回值处理。
+
+插件还可持久化动态功能入口、申请用户确认的后台定时任务、将文本/PNG 粘贴回原应用，以及发送可点击的 Windows 原生通知。`request(..., { stream: true })` 提供流式响应和下载进度，可处理 SSE 原始数据。定时任务仅在宿主运行期间执行；流式长连接最长 120 秒。[接口与限制](docs/wtools-plugin-ai-guide.md#公开-api-参考)
+
+从 **0.8.0** 起，公开协议扩展到 **1.3**：普通插件可查询显示器及 DPI、截图/框选/取色、复制和粘贴已授权文件、向原应用模拟 Unicode 输入、按插件名和功能 code 跳转，以及批量写入数据库。`db.sync()` 经用户确认后与已登录的私有服务手动同步文档和设置，冲突时由用户选择整库版本，附件及私有文件不包含在内。旧 EXE 需重新构建或使用配套版本，并用 `hasCapability` 检测新增能力。
+
+`ai()` 可调用插件自行配置的兼容 OpenAI 服务，支持流式文本和 `registerTool` 工具调用，宿主不附带模型或 API Key。清单声明的工具还可通过可选的本地 MCP 服务对外提供，客户端地址为 `http://127.0.0.1:<端口>/mcp`（Streamable HTTP）；文本工坊示例提供 `count_text` 工具。Node/Electron 兼容层、uBrowser、内置 FFmpeg/Sharp 和支付接口仍未提供。[新增 API、MCP 和使用示例](docs/wtools-plugin-ai-guide.md#扩展公开接口协议-13)
+
+**截图工具**需配套插件仓库的 `plugins/wtools-screenshot/`。注册开发目录后搜索「截图工具」进入编辑器，搜索「截图」立即框选，或搜索「延时截图」等待指定时间后框选。支持跨显示器选区、标注、美化、复制 PNG、保存 PNG、置顶贴图和本机图片盒子。框选时用 Enter 确认、Esc 或右键取消；未框选时按 Enter 使用整个虚拟桌面。截图和贴图受插件「系统操作」权限控制，图片读写剪贴板受「剪贴板」权限控制，原生保存受「文件」权限控制。旧版宿主仍可使用图片导入与美化；原生截图能力要求 0.7.1 或更新版本。
 
 ## 本机数据与升级
 
@@ -53,6 +63,9 @@ WTools 将数据保存在 **%LOCALAPPDATA%\WTools** 下。
 | `tools.json` | 自定义启动项 |
 | `plugins/` | 插件安装记录和包快照 |
 | `plugin-webviews/` | 按安装标识隔离的 WebView 存储 |
+| `plugin-databases/` | 插件文档及键值数据库，保留旧 WebView 记录作为迁移备份 |
+| `sync-plugin-db-<账号标识>-<插件标识>.json` | 按同步账号隔离的插件数据库同步基线摘要和远端版本 |
+| `plugin-data/`、`plugin-temp/` | 插件私有文件及临时工作目录，当前不自动清空 |
 | `everything/` | 内置 Everything 引擎、配置和索引 |
 
 剪贴板历史按当前 Windows 用户加密保存在本机。卸载插件会移除安装记录和入口，插件的本机存储可在同标识插件重新安装后继续使用。

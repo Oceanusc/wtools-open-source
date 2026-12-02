@@ -1,5 +1,5 @@
 pub(crate) mod commands;
-mod cron;
+pub(crate) mod cron;
 mod executor;
 mod wakeup;
 
@@ -26,6 +26,7 @@ pub(crate) fn start(app: AppHandle) {
     if STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
+    crate::plugins::schedules::start(app.clone());
     {
         let state = app.state::<Mutex<Session>>();
         let mut session = state.lock().unwrap();

@@ -86,7 +86,7 @@ fn store(
     source: String,
     request: InstallRequest,
 ) -> Result<InstalledSummary, String> {
-    let PreparedPackage { manifest, icon, native_tool } = package;
+    let PreparedPackage { mut manifest, icon, native_tool } = package;
     let native_tool = if source == "development" {
         Tool::named(&manifest.name)
     } else {
@@ -127,10 +127,22 @@ fn store(
         }
     };
     let enabled = previous.is_none_or(|p| p.enabled);
+    let mut dynamic_feature_codes = Vec::new();
+    if let Some(previous) = previous {
+        for feature in &previous.manifest.features {
+            if previous.dynamic_feature_codes.contains(&feature.code)
+                && !manifest.features.iter().any(|current| current.code == feature.code)
+                && manifest.features.len() < 128 {
+                manifest.features.push(feature.clone());
+                dynamic_feature_codes.push(feature.code.clone());
+            }
+        }
+    }
     let main_push_enabled =
         previous.is_some_and(|p| p.main_push_enabled) && manifest.supports_main_push();
     let old_blob = previous.map(|p| p.blob.clone());
     let plugin = Installed {
+        dynamic_feature_codes,
         id: id.clone(),
         manifest,
         blob: blob.clone(),

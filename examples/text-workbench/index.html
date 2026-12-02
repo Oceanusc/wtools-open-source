@@ -25,6 +25,10 @@ const status = document.getElementById("status");
 const api = window.wtools;
 const statsText = (value) => value.replace(/^(?:文本统计|text stats)(?:\s+|$)/i, "").trim();
 const stats = (value) => Array.from(value).length + " 字符 · " + (value ? value.split(/\r?\n/).length : 0) + " 行";
+api.registerTool?.("count_text", ({ text, ...extra }) => {
+  if (typeof text !== "string" || text.length > 50000 || Object.keys(extra).length) throw new Error("请只传入不超过 50000 个 UTF-16 代码单元的 text 字符串");
+  return { characters: Array.from(text).length, lines: text ? text.split(/\r?\n/).length : 0 };
+});
 const update = () => {
   status.textContent = stats(input.value);
 };

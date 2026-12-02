@@ -2,6 +2,8 @@ pub(crate) mod icons;
 pub(crate) mod menu_icons;
 pub(crate) mod shell;
 pub(crate) mod windows_settings;
+pub(crate) mod screenshot;
+pub(crate) mod screen_picker;
 mod foreground;
 
 pub use foreground::{

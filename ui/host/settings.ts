@@ -91,6 +91,7 @@ export interface ScheduledTask {
 
 export interface HttpConfig {
   enabled: boolean;
+  mcpEnabled: boolean;
   port: number;
   token: string;
 }

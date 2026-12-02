@@ -17,10 +17,11 @@ pub(super) enum Tool {
     Todo,
     Processes,
     WebLauncher,
+    Screenshot,
 }
 
 impl Tool {
-    pub(super) const COUNT: usize = 5;
+    pub(super) const COUNT: usize = 6;
 
     pub(super) fn named(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
@@ -29,6 +30,7 @@ impl Tool {
             "wtools-todo" => Some(Self::Todo),
             "wtools-process-killer" => Some(Self::Processes),
             "wtools-web-launcher" => Some(Self::WebLauncher),
+            "wtools-screenshot" => Some(Self::Screenshot),
             _ => None,
         }
     }

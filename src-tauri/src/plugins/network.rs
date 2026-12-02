@@ -5,6 +5,8 @@ use serde_json::json;
 use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}, time::{Duration, Instant}};
 use tauri::{http::{header, Request, Response, StatusCode}, AppHandle, Manager, UriSchemeResponder, Url};
 
+pub(super) mod stream;
+
 pub(super) const REQUEST_ROUTE: &str = "/_wtools/network-request";
 pub(super) const CANCEL_ROUTE: &str = "/_wtools/network-cancel";
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
@@ -66,7 +68,8 @@ impl Failure {
     }
 
     fn response(self) -> Response<Vec<u8>> {
-        reply(self.status, serde_json::to_vec(&json!({ "name": self.name, "error": self.message })).unwrap())
+        let code = match self.name { "AbortError" => "ERR_ABORTED", "TimeoutError" => "ERR_TIMEOUT", "RangeError" => "ERR_LIMIT_EXCEEDED", _ if self.status == StatusCode::FORBIDDEN => "ERR_PERMISSION_DENIED", _ if self.status == StatusCode::BAD_REQUEST => "ERR_INVALID_ARGUMENT", _ => "ERR_NETWORK" };
+        reply(self.status, serde_json::to_vec(&json!({ "name": self.name, "error": self.message, "code":code })).unwrap())
     }
 }
 
@@ -132,13 +135,17 @@ fn prepare(request: Request<Vec<u8>>) -> Result<Prepared, Failure> {
     Ok(Prepared { options, url, method, headers, body: request.into_body() })
 }
 
-async fn execute(request: Prepared) -> Result<Response<Vec<u8>>, Failure> {
+fn client() -> Result<&'static Client, Failure> {
     static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .redirect(Policy::limited(10)).referer(false)
         .user_agent(concat!("WTools/", env!("CARGO_PKG_VERSION")))
         .build().map_err(|_| "无法初始化网络客户端。".into()));
-    let client = CLIENT.as_ref().map_err(|message| Failure::invalid(message))?;
+    CLIENT.as_ref().map_err(|message| Failure::invalid(message))
+}
+
+async fn execute(request: Prepared) -> Result<Response<Vec<u8>>, Failure> {
+    let client = client()?;
     let head = request.method == Method::HEAD;
     let mut response = client.request(request.method, request.url)
         .headers(request.headers).body(request.body)
@@ -198,6 +205,7 @@ impl Drop for TaskGuard {
 }
 
 pub(super) fn cancel_all(app: &AppHandle, label: &str) {
+    stream::cancel_all(label);
     let pending = {
         let state = app.state::<Requests>();
         let mut state = state.0.lock().unwrap();

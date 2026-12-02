@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Local, Timelike};
 
-pub(super) struct Schedule {
+pub(crate) struct Schedule {
     fields: Vec<Field>,
 }
 
@@ -10,7 +10,7 @@ struct Field {
 }
 
 impl Schedule {
-    pub(super) fn parse(source: &str) -> Result<Self, String> {
+    pub(crate) fn parse(source: &str) -> Result<Self, String> {
         let parts: Vec<_> = source.split_whitespace().collect();
         if parts.len() != 5 || source.len() > 256 {
             return Err("Cron 需要五个字段：分钟 小时 日期 月份 星期".into());
@@ -24,7 +24,7 @@ impl Schedule {
         Ok(Self { fields })
     }
 
-    pub(super) fn matches(&self, now: DateTime<Local>) -> bool {
+    pub(crate) fn matches(&self, now: DateTime<Local>) -> bool {
         let weekday = now.weekday().num_days_from_sunday() as usize;
         let dom = self.fields[2].values[now.day() as usize];
         let dow = self.fields[4].values[weekday] || (weekday == 0 && self.fields[4].values[7]);

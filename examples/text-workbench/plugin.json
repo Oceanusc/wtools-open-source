@@ -11,6 +11,18 @@
     "minWidth": 410,
     "minHeight": 300
   },
+  "tools": [
+    {
+      "name": "count_text",
+      "description": "统计文本的 Unicode 码点字符数和行数，不修改编辑器内容。",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string", "maxLength": 50000 } },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    }
+  ],
   "features": [
     {
       "code": "text-workbench",

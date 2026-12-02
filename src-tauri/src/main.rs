@@ -76,7 +76,7 @@ fn main() {
             sync::automatic::start_background(app.handle().clone());
             settings::tasks::start(app.handle().clone());
             let http_cfg = app.state::<Mutex<Session>>().lock().unwrap().prefs.modules.http_service.clone();
-            settings::http_service::init_http_service(&http_cfg);
+            settings::http_service::init_http_service(app.handle(), &http_cfg);
             if start_hidden {
                 refresh_catalog(app.handle(), CatalogRefresh::Periodic);
             } else {
