@@ -22,7 +22,8 @@ jobs:
         run: |
           $pnpm = (Get-Content package.json -Raw | ConvertFrom-Json).packageManager
           npm install --global $pnpm
-      - run: pnpm install --frozen-lockfile
+      # Keep dependency paths out of the extensionless pnpm store for vue-tsc on Windows.
+      - run: pnpm install --frozen-lockfile --package-import-method=copy
       - run: pnpm run typecheck
       - run: pnpm run test
       - run: pnpm run build
