@@ -6,7 +6,7 @@ use super::{
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 use tauri::{
     webview::NewWindowResponse,
@@ -14,6 +14,9 @@ use tauri::{
 };
 
 mod protocol;
+pub(super) mod windows;
+pub(super) mod events;
+pub(super) mod screenshot;
 
 pub use protocol::dispatch;
 pub(super) use protocol::mime;
@@ -22,6 +25,8 @@ pub(super) use protocol::mime;
 pub struct Running(Mutex<HashMap<String, RunningPlugin>>);
 
 struct RunningPlugin {
+    data_id: String,
+    parent: Option<String>,
     permission_name: String,
     package: Arc<Package>,
     process_access: bool,
@@ -30,6 +35,7 @@ struct RunningPlugin {
     hosts_access: bool,
     todo_access: bool,
     web_launcher_access: bool,
+    screenshot_access: bool,
     sticky: bool,
     development: bool,
     background: bool,
@@ -44,7 +50,8 @@ impl Running {
 
 const SCHEME: &str = "zplug";
 const HOST: &str = "zplug.localhost";
-const BRIDGE: &str = include_str!("bridge.js");
+static BRIDGE: LazyLock<String> = LazyLock::new(|| include_str!("bridge.js")
+    .replacen("__WTOOLS_AI_FACTORY__", include_str!("bridge-ai.js"), 1));
 
 pub fn label(id: &str) -> String {
     format!("plugin-{id}")
@@ -56,6 +63,24 @@ fn external_link_access(app: &AppHandle, label: &str) -> bool {
     known && app.get_webview_window(label).is_some_and(|window| {
         window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
     })
+}
+
+pub(super) fn interactive(app: &AppHandle, label: &str) -> bool {
+    let ordinary = app.state::<Running>().0.lock().unwrap().get(label)
+        .is_some_and(|plugin| !plugin.sticky);
+    ordinary && external_link_access(app, label)
+}
+
+pub(super) fn data_id(app: &AppHandle, label: &str) -> Option<String> {
+    app.state::<Running>().0.lock().unwrap().get(label)
+        .filter(|plugin| !plugin.closing && !plugin.sticky).map(|plugin| plugin.data_id.clone())
+}
+
+pub(super) fn paste_target(app: &AppHandle, label: &str) -> Option<crate::platform::ForegroundWindow> {
+    let state = app.state::<Running>();
+    let running = state.0.lock().unwrap();
+    let plugin = running.get(label).filter(|plugin| !plugin.closing && !plugin.sticky)?;
+    plugin.memo_paste_target.or_else(|| plugin.parent.as_ref().and_then(|parent| running.get(parent)).and_then(|parent| parent.memo_paste_target))
 }
 
 pub(super) fn is_running(app: &AppHandle, label: &str) -> bool {
@@ -98,6 +123,9 @@ pub fn open(
 }
 
 pub(super) fn activate(window: &tauri::WebviewWindow, packet: &Value) -> Result<(), String> {
+    if screenshot::is_capturing(window.label()) {
+        return Err("请先完成或取消当前截图".into());
+    }
     let name = permission_name(window.app_handle(), window.label()).ok_or("插件窗口已关闭")?;
     if !super::permissions::entry_allowed(window.app_handle(), &name, packet["type"].as_str().unwrap_or("")) {
         return Err("插件未获输入内容所需的剪贴板或文件权限".into());
@@ -114,6 +142,7 @@ pub(super) fn activate(window: &tauri::WebviewWindow, packet: &Value) -> Result<
         .map_err(|error| format!("无法进入插件：{error}"))?;
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())?;
+    events::lifecycle(window.app_handle(), window.label(), "show");
     Ok(())
 }
 
@@ -128,6 +157,7 @@ pub(super) fn close_unused_background(app: &AppHandle, matches: impl Fn(&str) ->
         .filter(|(label, plugin)| plugin.background && matches(label))
         .map(|(label, _)| label.clone()).collect();
     for label in closing {
+        if super::tools::busy(&label) || super::schedules::busy(&label) { continue; }
         if let Some(window) = app.get_webview_window(&label) {
             {
                 let mut running = state.0.lock().unwrap();
@@ -136,6 +166,7 @@ pub(super) fn close_unused_background(app: &AppHandle, matches: impl Fn(&str) ->
                 };
                 plugin.closing = true;
             }
+            events::lifecycle(app, &label, "close");
             if window.destroy().is_err() {
                 if let Some(plugin) = state.0.lock().unwrap().get_mut(&label) {
                     plugin.closing = false;
@@ -215,20 +246,24 @@ pub(super) fn ensure_window(
         "version": app_info.version.to_string(),
         "isDev": installed.source == "development",
         "firstEnter": packet,
+        "managedEvents": true,
+        "features": events::FEATURES,
     });
     let bootstrap = BRIDGE.replacen("__WTOOLS_BOOTSTRAP_JSON__", &bootstrap_data.to_string(), 1);
     let preload = package.get(&manifest.preload).and_then(|s| std::str::from_utf8(s).ok()).unwrap_or("");
     let state = app.state::<Running>();
     {
         let mut running = state.0.lock().unwrap();
-        if running.values().filter(|plugin| !plugin.sticky).count() >= 5 || (!visible && running.values().filter(|plugin| plugin.background).count() >= 2) {
+        if running.values().filter(|plugin| !plugin.sticky && plugin.parent.is_none()).count() >= 5 || (!visible && running.values().filter(|plugin| plugin.background).count() >= 2) {
             return Err("最多同时打开 5 个插件窗口".into());
         }
         if running.contains_key(&window_label) {
             return Err("插件窗口正在打开，请稍等".into());
         }
         running.insert(window_label.clone(), RunningPlugin {
-            permission_name: manifest.name.clone(),
+            data_id: installed.id.clone(),
+            parent: None,
+            permission_name: installed.manifest.name.clone(),
             package: Arc::clone(&package),
             process_access: native_tool == Some(super::official::Tool::Processes),
             memo_access: native_tool == Some(super::official::Tool::Memo),
@@ -236,12 +271,14 @@ pub(super) fn ensure_window(
             hosts_access: native_tool == Some(super::official::Tool::Hosts),
             todo_access: native_tool == Some(super::official::Tool::Todo),
             web_launcher_access: native_tool == Some(super::official::Tool::WebLauncher),
+            screenshot_access: native_tool == Some(super::official::Tool::Screenshot),
             sticky: false,
             development: installed.source == "development",
             background: !visible,
             closing: false,
         });
     }
+    events::register(&window_label);
     let external_app = app.clone();
     let external_label = window_label.clone();
     let mut builder =
@@ -253,6 +290,11 @@ pub(super) fn ensure_window(
             .visible(false)
             .focused(false)
             .data_directory(data)
+            .on_page_load(|webview, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    events::loading(webview.app_handle(), webview.label());
+                }
+            })
             .on_new_window(move |url, _| {
                 open_external_window(&external_app, &external_label, url.as_str());
                 NewWindowResponse::Deny
@@ -270,6 +312,7 @@ pub(super) fn ensure_window(
     let window = match builder.build() {
         Ok(window) => window,
         Err(e) => {
+            events::remove(app, &window_label);
             state.0.lock().unwrap().remove(&window_label);
             return Err(format!("无法创建插件窗口：{e}"));
         }
@@ -283,6 +326,7 @@ pub(super) fn ensure_window(
         Ok::<(), String>(())
     })();
     if let Err(error) = prepared {
+        events::remove(app, &window_label);
         let _ = window.destroy();
         state.0.lock().unwrap().remove(&window_label);
         super::network::cancel_all(app, &window_label);
@@ -290,7 +334,14 @@ pub(super) fn ensure_window(
     }
     let handle = app.clone();
     window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::CloseRequested { .. }) { events::lifecycle(&handle, &window_label, "close"); }
+        if matches!(event, WindowEvent::Focused(false)) {
+            screenshot::cancel_on_blur(&handle, &window_label);
+        }
         if matches!(event, WindowEvent::Destroyed) {
+            events::remove(&handle, &window_label);
+            windows::cleanup(&handle, &window_label);
+            if let Some(id) = data_id(&handle, &window_label) { super::files::cleanup(&id); }
             handle
                 .state::<Running>()
                 .0
@@ -298,6 +349,7 @@ pub(super) fn ensure_window(
                 .unwrap()
                 .remove(&window_label);
             super::network::cancel_all(&handle, &window_label);
+            screenshot::cleanup(&handle, &window_label);
         }
     });
     Ok(window)
@@ -333,6 +385,8 @@ pub(super) fn open_todo_sticky(app: &AppHandle, caller: &str, config: Option<Val
             .filter(|plugin| plugin.todo_access && !plugin.closing && !plugin.sticky)
             .ok_or("待办窗口已关闭")?;
         let sticky = RunningPlugin {
+            data_id: editor.data_id.clone(),
+            parent: Some(caller.to_owned()),
             permission_name: editor.permission_name.clone(),
             package: Arc::clone(&editor.package),
             process_access: false,
@@ -341,6 +395,7 @@ pub(super) fn open_todo_sticky(app: &AppHandle, caller: &str, config: Option<Val
             hosts_access: false,
             todo_access: true,
             web_launcher_access: false,
+            screenshot_access: false,
             development: editor.development,
             background: false,
             closing: false,

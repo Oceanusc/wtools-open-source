@@ -1,7 +1,7 @@
 use super::{external_link_access, is_running, Running};
 use crate::plugins::{
     archive::safe_path, attachments, external_links, file_access, hosts, main_push, memo_transfer,
-    memos, network, processes, todo, web_launcher,
+    memos, network, processes, screenshot, todo, web_launcher, database, database_sync, files, image_clipboard, features, input, notifications, schedules, file_clipboard, screen, redirect, tools,
 };
 use percent_encoding::percent_decode_str;
 use tauri::{
@@ -50,6 +50,53 @@ fn native_operation(path: &str) -> Option<&str> {
 }
 
 pub fn dispatch(ctx: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
+    if *request.method() == Method::POST && matches!(request.uri().path(), database::ROUTE | files::ROUTE | image_clipboard::ROUTE | super::windows::ROUTE | super::events::ROUTE | features::ROUTE | input::ROUTE | notifications::ROUTE | schedules::ROUTE | file_clipboard::ROUTE | screen::ROUTE | redirect::ROUTE | database_sync::ROUTE | tools::ROUTE) {
+        let app = ctx.app_handle().clone();
+        let label = ctx.webview_label().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let route = request.uri().path();
+            if route == database::ROUTE {
+                responder.respond(database::serve(&app, &label, request.body()));
+                return;
+            }
+            if !crate::plugins::permissions::route_capabilities(route).iter()
+                .all(|capability| crate::plugins::permissions::allows(&app, &label, capability)) {
+                responder.respond(crate::plugins::permissions::denied());
+                return;
+            }
+            let result = match route {
+                files::ROUTE => files::perform(&app, &label, request.body()),
+                image_clipboard::ROUTE => image_clipboard::perform(&app, &label, request.body()),
+                file_clipboard::ROUTE => file_clipboard::perform(&app, &label, request.body()),
+                screen::ROUTE => screen::perform(&app, &label, request.body()),
+                redirect::ROUTE => redirect::perform(&app, &label, request.body()),
+                database_sync::ROUTE => database_sync::perform(&app, &label, request.body()),
+                tools::ROUTE => tools::perform(&app, &label, request.body()),
+                super::events::ROUTE => super::events::perform(&app, &label, request.body()),
+                features::ROUTE => features::perform(&app, &label, request.body()),
+                input::ROUTE => input::perform(&app, &label, request.body()),
+                notifications::ROUTE => notifications::perform(&app, &label, request.body()),
+                schedules::ROUTE => schedules::perform(&app, &label, request.body()),
+                _ => super::windows::perform(&app, &label, request.body()),
+            };
+            responder.respond(crate::plugins::api_error::response(result));
+        });
+        return;
+    }
+    if *request.method() == Method::POST && matches!(request.uri().path(), network::stream::START | network::stream::READ | network::stream::CANCEL) {
+        let app = ctx.app_handle().clone();
+        let label = ctx.webview_label().to_owned();
+        tauri::async_runtime::spawn_blocking(move || responder.respond(network::stream::perform(&app, &label, request)));
+        return;
+    }
+    if *request.method() == Method::POST && screenshot::is_route(request.uri().path()) {
+        let app = ctx.app_handle().clone();
+        let label = ctx.webview_label().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            responder.respond(screenshot::serve(&app, &label, request.uri().path(), request.body()));
+        });
+        return;
+    }
     if *request.method() == Method::POST {
         if !crate::plugins::permissions::route_capabilities(request.uri().path()).iter()
             .all(|capability| crate::plugins::permissions::allows(ctx.app_handle(), ctx.webview_label(), capability)) {
@@ -187,11 +234,10 @@ fn serve(ctx: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>) -> Response<
     };
     if *request.method() == Method::POST {
         if request.uri().path() == attachments::ROUTE {
-            let known = is_running(ctx.app_handle(), ctx.webview_label());
-            let Some(id) = ctx.webview_label().strip_prefix("plugin-").filter(|_| known) else {
+            let Some(id) = super::data_id(ctx.app_handle(), ctx.webview_label()) else {
                 return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
             };
-            let (status, body) = attachments::serve(id, request.body());
+            let (status, body) = attachments::serve(&id, request.body());
             return response(status, "application/json; charset=utf-8", body);
         }
         let status = main_push::receive_reply(

@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { settingsHost } from "../../../host/settings";
 
 const emit = defineEmits(["notice"]);
-const config = ref({ enabled: false, port: 31200, token: "", running: false });
+const config = ref({ enabled: false, mcpEnabled: false, port: 31200, token: "", running: false });
 const saving = ref(false);
 const endpoint = computed(() => `http://127.0.0.1:${config.value.port}`);
 
@@ -19,7 +19,7 @@ async function save() {
   if (saving.value) return;
   saving.value = true;
   try {
-    config.value = await settingsHost.http({ enabled: config.value.enabled, port: Number(config.value.port) || 31200, token: config.value.token });
+    config.value = await settingsHost.http({ enabled: config.value.enabled, mcpEnabled: config.value.mcpEnabled, port: Number(config.value.port) || 31200, token: config.value.token });
     emit("notice", config.value.enabled ? "HTTP 服务配置已更新" : "已停止 HTTP 服务");
   } catch (error) {
     emit("notice", error, true);
@@ -72,6 +72,22 @@ onMounted(load);
         <div class="setting-label">
           <span>服务地址</span>
           <span class="setting-desc">{{ endpoint }}</span>
+        </div>
+      </div>
+      <div class="setting-item">
+        <div class="setting-label">
+          <span>提供插件 MCP 工具</span>
+          <span class="setting-desc">允许持有 Token 的本机 AI 客户端调用插件声明的工具。需先启用 HTTP 服务并设置 Token。</span>
+        </div>
+        <div class="setting-control">
+          <input v-model="config.mcpEnabled" type="checkbox" aria-label="提供插件 MCP 工具"
+            :disabled="saving || !config.enabled || !config.token.trim()" @change="save" />
+        </div>
+      </div>
+      <div v-if="config.running && config.mcpEnabled" class="setting-item">
+        <div class="setting-label">
+          <span>MCP 地址</span>
+          <span class="setting-desc">{{ endpoint }}/mcp · Streamable HTTP，使用 Authorization: Bearer Token</span>
         </div>
       </div>
     </div>

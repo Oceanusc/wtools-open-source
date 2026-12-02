@@ -13,6 +13,12 @@ fn permitted(config: &BTreeMap<String, Vec<String>>, name: &str, capability: &st
         .is_none_or(|values| values.iter().any(|value| value == capability))
 }
 
+pub(super) fn plugin_allows(app: &AppHandle, name: &str, capability: &str) -> bool {
+    let state = app.state::<Mutex<Session>>();
+    let session = state.lock().unwrap();
+    permitted(&session.prefs.modules.plugin_permissions, name, capability)
+}
+
 pub(super) fn allows(app: &AppHandle, label: &str, capability: &str) -> bool {
     let Some(name) = super::runtime::permission_name(app, label) else {
         return false;
@@ -41,6 +47,15 @@ pub(crate) fn changed(app: &AppHandle) {
         if !allows(app, &label, "network") {
             super::network::cancel_all(app, &label);
         }
+        if !allows(app, &label, "filesystem") {
+            if let Some(id) = super::runtime::data_id(app, &label) { super::files::cleanup(&id); }
+        }
+        if !allows(app, &label, "shell") {
+            super::runtime::windows::cleanup(app, &label);
+            super::schedules::cancel(&label);
+            super::tools::cancel(&label);
+            if let Some(id) = super::runtime::data_id(app, &label) { super::notifications::cancel(&id); }
+        }
     }
 }
 
@@ -49,13 +64,27 @@ pub(super) fn denied() -> Response<Vec<u8>> {
         .status(StatusCode::FORBIDDEN)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(br#"{"error":"Plugin permission denied","name":"NotAllowedError"}"#.to_vec())
+        .body(br#"{"error":"Plugin permission denied","name":"NotAllowedError","code":"ERR_PERMISSION_DENIED"}"#.to_vec())
         .unwrap()
 }
 
 pub(super) fn route_capabilities(route: &str) -> &'static [&'static str] {
     match route {
         "/_wtools/clipboard" | "/_wtools/memo-transfer" => &["clipboard"],
+        "/_wtools/image-clipboard" => &["clipboard"],
+        "/_wtools/file-clipboard" => &["clipboard", "filesystem"],
+        "/_wtools/database-sync" => &["filesystem", "network"],
+        "/_wtools/screen" | "/_wtools/redirect" => &["shell"],
+        "/_wtools/paste" => &["clipboard", "shell"],
+        "/_wtools/features" => &[],
+        "/_wtools/notification" => &["shell"],
+        "/_wtools/plugin-schedules" => &[],
+        "/_wtools/network-stream/start" | "/_wtools/network-stream/read" | "/_wtools/network-stream/cancel" => &["network"],
+        "/_wtools/files" => &["filesystem"],
+        "/_wtools/window" => &["shell"],
+        "/_wtools/screenshot-clipboard" => &["clipboard"],
+        "/_wtools/screenshot-save" => &["filesystem"],
+        "/_wtools/screenshot" => &["shell"],
         "/_wtools/file-icon" | "/_wtools/attachments" | "/_wtools/memos" | "/_wtools/todo" => {
             &["filesystem"]
         }

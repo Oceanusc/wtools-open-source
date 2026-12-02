@@ -38,6 +38,16 @@ pub struct Manifest {
     platform: Value,
     #[serde(default)]
     pub features: Vec<Feature>,
+    #[serde(default)]
+    pub(super) tools: Vec<ToolDefinition>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -71,7 +81,7 @@ impl PluginSetting {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Feature {
-    code: String,
+    pub(super) code: String,
     #[serde(default)]
     explain: String,
     #[serde(default)]
@@ -125,6 +135,13 @@ fn preload_requirements(script: &str) -> String {
 }
 
 impl Manifest {
+    pub(super) fn valid_pattern(pattern: &str) -> bool { rules::compile_pattern(pattern).is_some() }
+
+    pub(super) fn feature_enter(&self, code: &str) -> Option<Enter> {
+        self.features.iter().any(|feature| feature.code == code && windows(&feature.platform))
+            .then(|| Enter { code: code.to_owned(), kind: "text", payload: EnterPayload::Json(json!("")) })
+    }
+
     pub fn parse(package: &Package) -> Result<Self, String> {
         let raw = package
             .get("plugin.json")
@@ -169,6 +186,16 @@ impl Manifest {
                 .any(|f| f.code.len() > 256 || f.cmds.len() > 128)
         {
             return Err("插件声明了过多功能或指令".into());
+        }
+        if m.tools.len() > 32 { return Err("插件最多声明 32 个 MCP 工具".into()); }
+        let mut tool_names = HashSet::new();
+        for tool in &m.tools {
+            if tool.name.is_empty() || tool.name.len() > 48
+                || !tool.name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                || !tool_names.insert(tool.name.clone()) || tool.description.len() > 4096
+                || tool.input_schema["type"] != "object" || tool.input_schema.to_string().len() > 16 * 1024 {
+                return Err("MCP 工具名称须唯一且为 1–48 个英文字母、数字、_ 或 -；inputSchema 须为不超过 16 KiB 的 object schema".into());
+            }
         }
         Ok(m)
     }

@@ -22,7 +22,7 @@ use windows_sys::Win32::{
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-            KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+            KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
         },
         Shell::FOLDERID_Desktop,
         WindowsAndMessaging::{
@@ -240,6 +240,48 @@ impl ForegroundWindow {
                 error.to_owned()
             }
         })
+    }
+
+    pub fn type_from(self, source: usize, text: &str, permitted: impl Fn() -> bool) -> Result<(), String> {
+        let source = source as HWND;
+        let target = self.handle as HWND;
+        if !permitted() || unsafe { GetForegroundWindow() } != source || !self.is_available()
+            || unsafe { SetForegroundWindow(target) } == 0 {
+            return Err("无法切换回原窗口，未发送文字".into());
+        }
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            if !permitted() || !self.is_available() || unsafe { GetForegroundWindow() } != target {
+                return Err("原窗口或权限已变化，已停止输入".into());
+            }
+            if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter()
+                .all(|key| unsafe { GetAsyncKeyState(i32::from(key)) } >= 0) { break; }
+            if Instant::now() >= deadline { return Err("请松开修饰键后重新输入".into()); }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let normalized = text.replace("\r\n", "\n").replace('\n', "\r");
+        for character in normalized.chars() {
+            if !permitted() || !self.is_available() || unsafe { GetForegroundWindow() } != target {
+                return Err("前台窗口或权限已变化，已停止输入；之前的文字可能已经输入".into());
+            }
+            let mut units = [0u16; 2];
+            let mut inputs = Vec::with_capacity(4);
+            for &unit in character.encode_utf16(&mut units).iter() {
+                for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+                    inputs.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: 0, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                    }});
+                }
+            }
+            let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+            if sent != inputs.len() as u32 {
+                if sent % 2 == 1 {
+                    unsafe { SendInput(1, &inputs[sent as usize], std::mem::size_of::<INPUT>() as i32); }
+                }
+                return Err("Windows 未能完成模拟输入；之前的文字可能已经输入".into());
+            }
+        }
+        Ok(())
     }
 
     fn send_paste(self, source: HWND, sequence: u32) -> Result<(), &'static str> {

@@ -2,6 +2,7 @@ pub(crate) mod account;
 mod socket;
 use crate::{platform, sync::socket::Socket, app::session::Session};
 pub mod attachment_sync;
+pub(crate) mod plugin_database;
 pub(crate) mod automatic;
 mod protocol;
 

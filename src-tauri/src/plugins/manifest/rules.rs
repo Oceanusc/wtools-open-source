@@ -28,7 +28,7 @@ fn range(rule: &Value, n: usize) -> bool {
     min <= n as u64 && n as u64 <= max
 }
 
-fn compile_pattern(expr: &str) -> Option<Regex> {
+pub(super) fn compile_pattern(expr: &str) -> Option<Regex> {
     if expr.len() > 1024 {
         return None;
     }

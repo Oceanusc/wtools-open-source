@@ -87,6 +87,7 @@ fn default_http_port() -> u16 {
 #[serde(default, rename_all = "camelCase")]
 pub struct HttpServiceConfig {
     pub enabled: bool,
+    pub mcp_enabled: bool,
     #[serde(default = "default_http_port")]
     pub port: u16,
     pub token: String,
@@ -98,6 +99,7 @@ impl Default for HttpServiceConfig {
             enabled: false,
             port: default_http_port(),
             token: String::new(),
+            mcp_enabled: false,
         }
     }
 }

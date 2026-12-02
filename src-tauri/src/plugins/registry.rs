@@ -30,6 +30,8 @@ impl Invocation {
 pub struct Installed {
     pub id: String,
     pub manifest: Manifest,
+    #[serde(default)]
+    pub(super) dynamic_feature_codes: Vec<String>,
     pub(super) blob: String,
     pub(super) source: String,
     pub(super) enabled: bool,
@@ -194,6 +196,7 @@ impl Registry {
         let root = folder()?;
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec(&installed).map_err(|e| e.to_string())?;
+        if bytes.len() > 8 * 1024 * 1024 { return Err("插件索引超过 8 MiB，未改动已有数据".into()); }
         platform::atomic_write(&root.join("registry.json"), &bytes).map_err(|e| e.to_string())
     }
 
@@ -224,6 +227,7 @@ mod tests {
         )
         .unwrap();
         let plugin = Installed {
+            dynamic_feature_codes: Vec::new(),
             id: id(&manifest.name),
             manifest,
             blob: digest("isolated-test"),
