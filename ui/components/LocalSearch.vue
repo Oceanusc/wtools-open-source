@@ -17,6 +17,7 @@ const orders: [FileOrder, string][] = [
 const rowHeight = 52;
 const overscan = 6;
 const preload = 12;
+const indexWaitMs = 120_000;
 const query = ref("");
 const drive = ref("");
 const drives = ref<string[]>([]);
@@ -58,6 +59,7 @@ let request = 0;
 let nextPage = 0;
 let previewRequest = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let indexWaitTimer: ReturnType<typeof setTimeout> | undefined;
 let listObserver: ResizeObserver | undefined;
 let refreshAfterSettings = false;
 let searchAfterIndex = false;
@@ -78,7 +80,7 @@ function appendResults(next: FilePage) {
   }
   total.value = next.total;
   nextPage++;
-  hasMore.value = !next.indexing && nextPage * next.pageSize < next.total;
+  hasMore.value = nextPage * next.pageSize < next.total;
 }
 
 async function loadMore() {
@@ -89,7 +91,7 @@ async function loadMore() {
   try {
     const next = await queryPage(nextPage);
     if (token !== request) return;
-    if (next.indexing) throw new Error("Everything 正在建立索引");
+    if (next.status !== "ready") throw new Error(engineNotice(next.status));
     appendResults(next);
     selected.value ??= rows[0] ?? null;
   } catch (error) {
@@ -103,13 +105,22 @@ watch(shouldLoadMore, (ready) => {
   if (ready) loadMore();
 });
 
-async function search(attempt = 0, indexNotice = "") {
+function engineNotice(status: "starting" | "indexing") {
+  return status === "starting" ? "Everything 正在启动…" : "Everything 正在建立索引…";
+}
+
+function clearSearchTimers() {
+  clearTimeout(timer);
+  clearTimeout(indexWaitTimer);
+}
+
+function search(indexNotice = "") {
   if (unmounted) return;
   if (updatingIndex.value) {
     searchAfterIndex = true;
     return;
   }
-  clearTimeout(timer);
+  clearSearchTimers();
   const token = ++request;
   const previous = selected.value?.path;
   busy.value = true;
@@ -126,28 +137,35 @@ async function search(attempt = 0, indexNotice = "") {
   scrollTop.value = 0;
   notice.value = indexNotice;
   menu.value = null;
+  indexWaitTimer = setTimeout(() => {
+    request++;
+    clearTimeout(timer);
+    busy.value = false;
+    if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
+    notice.value = "等待索引超时。可点击「搜索」重试，或在「索引设置」中检查扫描范围。";
+  }, indexWaitMs);
+  void fetchFirstPage(token, previous, indexNotice);
+}
+
+async function fetchFirstPage(token: number, previous: string | undefined, indexNotice: string) {
   try {
     const next = await queryPage(0);
     if (token !== request) return;
-    appendResults(next);
     driveEmpty.value = next.driveEmpty;
-    selected.value = rows.find((row) => row.path === previous) || rows[0] || null;
-    const indexing = next.indexing || (next.driveEmpty && drive.value === waitingForDrive.value);
-    if (indexing && attempt < 120) {
-      notice.value = "Everything 正在建立索引…";
-      timer = setTimeout(() => search(attempt + 1), 1000);
-    } else if (!rows.length && !hasMore.value && !indexNotice) {
-      if (indexing) {
-        notice.value = "索引仍在准备，稍后可再次搜索";
-      } else if (next.driveEmpty) {
-        notice.value = `索引中暂无 ${drive.value}: 盘的文件。`;
-      } else {
-        notice.value = "没有匹配结果";
-      }
+    if (next.status !== "ready" || (next.driveEmpty && drive.value === waitingForDrive.value)) {
+      notice.value = next.status !== "ready" ? engineNotice(next.status) : `正在等待 ${drive.value}: 盘的索引结果…`;
+      timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice), 1000);
+      return;
     }
-    if ((!indexing || attempt >= 120) && waitingForDrive.value === drive.value) waitingForDrive.value = "";
+    clearTimeout(indexWaitTimer);
+    if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
+    appendResults(next);
+    selected.value = rows.find((row) => row.path === previous) || rows[0] || null;
+    notice.value = indexNotice || (next.driveEmpty ? `索引中暂无 ${drive.value}: 盘的文件。` : "");
   } catch (error) {
     if (token !== request) return;
+    clearTimeout(indexWaitTimer);
+    if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
     notice.value = String(error);
   } finally {
     if (token === request) busy.value = false;
@@ -155,7 +173,7 @@ async function search(attempt = 0, indexNotice = "") {
 }
 
 watch([query, drive, category, order], () => {
-  clearTimeout(timer);
+  clearSearchTimers();
   if (updatingIndex.value) {
     searchAfterIndex = true;
     return;
@@ -251,7 +269,7 @@ async function indexSettings() {
 async function indexSelectedDrive() {
   const letter = drive.value;
   if (!letter || updatingIndex.value) return;
-  clearTimeout(timer);
+  clearSearchTimers();
   request++;
   searchAfterIndex = busy.value;
   busy.value = false;
@@ -270,7 +288,7 @@ async function indexSelectedDrive() {
   if (unmounted) return;
   if (added) waitingForDrive.value = letter;
   if (added === false) indexNotice = `${letter}: 盘已在索引设置中。若索引仍在建立，请稍后再次搜索。`;
-  if (added || searchAfterIndex) search(0, indexNotice);
+  if (added || searchAfterIndex) search(indexNotice);
   else notice.value = indexNotice;
 }
 
@@ -301,7 +319,7 @@ onBeforeUnmount(() => {
   unmounted = true;
   request++;
   previewRequest++;
-  clearTimeout(timer);
+  clearSearchTimers();
   listObserver?.disconnect();
   window.removeEventListener("focus", refreshOnFocus);
 });

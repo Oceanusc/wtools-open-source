@@ -18,7 +18,7 @@ export interface FilePage {
   rows: FileMatch[];
   total: number;
   pageSize: number;
-  indexing: boolean;
+  status: "starting" | "indexing" | "ready";
   driveEmpty: boolean;
 }
 

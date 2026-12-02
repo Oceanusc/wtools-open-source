@@ -1,6 +1,6 @@
 use crate::platform;
 use everything_ipc::{
-    wm::{EverythingClient, RequestFlags, Sort},
+    wm::{RequestFlags, Sort},
     IpcWindow,
 };
 use serde::{Deserialize, Serialize};
@@ -8,8 +8,8 @@ use std::{
     fs,
     io::{Cursor, Read},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::{Path, PathBuf},
-    process::Command,
+    path::{Component, Path, PathBuf, Prefix},
+    process::{Child, Command},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -38,13 +38,18 @@ const PORTABLE: &[u8] = include_bytes!("../../resources/Everything-1.4.1.1032.x6
 const LICENSE: &[u8] = include_bytes!("../../../licenses/Everything-LICENSE.txt");
 const PAGE_SIZE: u32 = 60;
 const QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
-static LAST_START: Mutex<Option<Instant>> = Mutex::new(None);
-static ENGINE_CONTROL: Mutex<()> = Mutex::new(());
+const START_TIMEOUT: Duration = Duration::from_secs(8);
+static ENGINE_START: Mutex<Option<EngineStart>> = Mutex::new(None);
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 const EVERYTHING_IPC_EXIT: usize = 4;
 const EVERYTHING_IPC_IS_DB_LOADED: usize = 401;
 const EVERYTHING_TRAY_OPTIONS: usize = 40005;
+
+struct EngineStart {
+    child: Child,
+    started: Instant,
+}
 
 pub(crate) fn drives() -> Vec<char> {
     let mask = unsafe { GetLogicalDrives() };
@@ -71,11 +76,6 @@ fn folder_value(path: &str) -> String {
 }
 
 fn default_config() -> String {
-    let roots: Vec<_> = drives()
-        .into_iter()
-        .filter_map(|letter| drive_root(letter).ok())
-        .filter(|root| drive_type(root) == DRIVE_FIXED)
-        .collect();
     let folders: Vec<_> = [
         FOLDERID_Desktop,
         FOLDERID_Documents,
@@ -86,15 +86,18 @@ fn default_config() -> String {
     ]
     .iter()
     .filter_map(platform::folder)
-    .filter(|path| path.is_dir())
-    .map(|path| path.to_string_lossy().into_owned())
-    .filter(|folder| {
-        !roots.iter().any(|root| {
-            folder.get(..root.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(root))
-        })
+    .filter(|path| {
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+            return false;
+        };
+        let root = format!("{}:\\", char::from(letter));
+        // The portable engine uses recursive folder scans without the Everything service.
+        path.has_root() && path.parent().is_some() && drive_type(&root) == DRIVE_FIXED && path.is_dir()
     })
-    .map(|folder| folder_value(&folder))
-    .chain(roots.iter().map(|root| folder_value(root)))
+    .map(|folder| folder_value(&folder.to_string_lossy()))
     .collect();
     format!(
         concat!(
@@ -103,7 +106,7 @@ fn default_config() -> String {
             "auto_include_fixed_refs_volumes=0\r\nauto_include_removable_refs_volumes=0\r\n",
             "exclude_list_enabled=1\r\n",
             "exclude_folders=*\\AppData\\Local\\Packages\\*\\LocalState\\rootfs;*\\AppData\\Local\\Docker\\wsl;\\\\wsl.localhost;\\\\wsl$\r\n",
-            "folders={}\r\nfolder_monitor_changes={}\r\n"
+            "folders={}\r\nfolder_monitor_changes={}\r\nfolder_update_rescan_asap=0\r\n"
         ),
         folders.join(","),
         vec!["1"; folders.len()].join(","),
@@ -149,15 +152,8 @@ fn prepare_runtime() -> Result<(PathBuf, PathBuf), String> {
     Ok((executable, directory))
 }
 
-fn launch() -> Result<(), String> {
-    let _guard = ENGINE_CONTROL.lock().unwrap();
-    let (executable, directory) =
-        prepare_runtime().map_err(|error| format!("无法准备内置 Everything：{error}"))?;
-    spawn(&executable, &directory)
-}
-
-fn spawn(executable: &Path, directory: &Path) -> Result<(), String> {
-    Command::new(executable)
+fn spawn(executable: &Path, directory: &Path) -> Result<EngineStart, String> {
+    let child = Command::new(executable)
         .arg("-config")
         .arg(directory.join("Everything.ini"))
         .arg("-db")
@@ -165,12 +161,20 @@ fn spawn(executable: &Path, directory: &Path) -> Result<(), String> {
         .args(["-first-instance", "-startup"])
         .current_dir(directory)
         .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("无法启动 Everything：{error}"))
+        .map_err(|error| format!("无法启动 Everything：{error}"))?;
+    Ok(EngineStart { child, started: Instant::now() })
 }
 
 pub(crate) fn open_setup() -> Result<(), String> {
-    let engine = connect()?.ok_or("Everything 正在启动，请稍后再打开索引设置")?;
+    let mut engine = connect()?;
+    for _ in 0..12 {
+        if engine.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        engine = connect()?;
+    }
+    let engine = engine.ok_or("Everything 正在启动，请稍后再打开索引设置")?;
     engine_message(&engine, WM_NULL, 0)?;
     let hwnd = engine.hwnd().0;
     let mut pid = 0;
@@ -264,9 +268,16 @@ pub(crate) fn index_drive(letter: char) -> Result<bool, String> {
     if !matches!(drive_type(&root), DRIVE_FIXED | DRIVE_REMOVABLE) {
         return Err("此盘符不是可用的本地磁盘，请在「索引设置」中配置".into());
     }
-    let _guard = ENGINE_CONTROL.lock().unwrap();
+    let mut startup = ENGINE_START.lock().unwrap();
     let (executable, directory) = prepare_runtime()?;
     let engine = IpcWindow::new();
+    if engine.is_none() {
+        if let Some(start) = startup.as_mut() {
+            if start.child.try_wait().map_err(|error| error.to_string())?.is_none() {
+                return Err("Everything 正在启动，请稍后再添加磁盘".into());
+            }
+        }
+    }
     let process = engine.as_ref().map(|engine| bundled_process(engine, &executable)).transpose()?;
     let config_path = directory.join("Everything.ini");
     let read = || fs::read_to_string(&config_path).map_err(|error| format!("无法读取索引设置：{error}"));
@@ -288,26 +299,28 @@ pub(crate) fn index_drive(letter: char) -> Result<bool, String> {
             .map_err(|error| format!("无法保存索引设置：{error}"))?;
         Ok::<_, String>(true)
     })();
-    let restart = spawn(&executable, &directory);
-    update.and_then(|updated| restart.map(|_| updated))
+    let restart = spawn(&executable, &directory).map(|start| *startup = Some(start));
+    update.and_then(|updated| restart.map(|()| updated))
 }
 
-fn connect() -> Result<Option<EverythingClient>, String> {
-    if let Ok(client) = EverythingClient::new() {
-        return Ok(Some(client));
+fn connect() -> Result<Option<IpcWindow>, String> {
+    let mut startup = ENGINE_START.lock().unwrap();
+    if let Some(engine) = IpcWindow::new() {
+        *startup = None;
+        return Ok(Some(engine));
     }
-    {
-        let mut last_start = LAST_START.lock().unwrap();
-        if last_start.is_none_or(|started| started.elapsed() >= Duration::from_secs(3)) {
-            launch()?;
-            *last_start = Some(Instant::now());
+    if let Some(start) = startup.as_mut() {
+        if let Some(status) = start.child.try_wait().map_err(|error| format!("无法读取 Everything 启动状态：{error}"))? {
+            *startup = None;
+            return Err(format!("内置 Everything 在启动时退出（{status}），请点击「搜索」重试"));
         }
-    }
-    for _ in 0..12 {
-        if let Ok(client) = EverythingClient::new() {
-            return Ok(Some(client));
+        if start.started.elapsed() >= START_TIMEOUT {
+            return Err("内置 Everything 启动超时，请退出系统托盘中的 Everything 后重试".into());
         }
-        thread::sleep(Duration::from_millis(100));
+    } else {
+        let (executable, directory) =
+            prepare_runtime().map_err(|error| format!("无法准备内置 Everything：{error}"))?;
+        *startup = Some(spawn(&executable, &directory)?);
     }
     Ok(None)
 }
@@ -384,25 +397,26 @@ pub(crate) struct FileMatch {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+enum FilePageStatus {
+    Starting,
+    Indexing,
+    Ready,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FilePage {
     rows: Vec<FileMatch>,
     total: usize,
     page_size: u32,
-    indexing: bool,
+    status: FilePageStatus,
     drive_empty: bool,
 }
 
 impl FilePage {
-    fn empty(indexing: bool) -> Self {
-        Self { rows: Vec::new(), total: 0, page_size: PAGE_SIZE, indexing, drive_empty: false }
+    fn pending(status: FilePageStatus) -> Self {
+        Self { rows: Vec::new(), total: 0, page_size: PAGE_SIZE, status, drive_empty: false }
     }
-}
-
-fn recently_started() -> bool {
-    LAST_START
-        .lock()
-        .unwrap()
-        .is_some_and(|started| started.elapsed() < Duration::from_secs(8))
 }
 
 pub(crate) fn search(
@@ -429,12 +443,13 @@ pub(crate) fn search(
     } else {
         format!("{filter} <{text}>")
     };
-    let Some(client) = connect()? else {
-        return Ok(FilePage::empty(recently_started()));
+    let Some(engine) = connect()? else {
+        return Ok(FilePage::pending(FilePageStatus::Starting));
     };
-    if engine_message(&client, WM_USER, EVERYTHING_IPC_IS_DB_LOADED)? == 0 {
-        return Ok(FilePage::empty(true));
+    if engine_message(&engine, WM_USER, EVERYTHING_IPC_IS_DB_LOADED)? == 0 {
+        return Ok(FilePage::pending(FilePageStatus::Indexing));
     }
+    let client = engine.wm_client().map_err(|error| format!("无法连接 Everything：{error}"))?;
     let entries = client
         .query_wait(&search)
         .request_flags(
@@ -502,7 +517,7 @@ pub(crate) fn search(
         rows,
         total,
         page_size: PAGE_SIZE,
-        indexing: false,
+        status: FilePageStatus::Ready,
         drive_empty,
     })
 }
