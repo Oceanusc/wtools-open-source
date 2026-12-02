@@ -28,7 +28,7 @@ pub(super) fn perform(app: &AppHandle, label: &str, body: &[u8]) -> Result<Value
             Payload::Files(paths.into()).write().map_err(ApiError::operation)?;
             Ok(json!(true))
         }
-        Some("read") => {
+        Some("read" | "readForRename") => {
             let mut clipboard = arboard::Clipboard::new().map_err(ApiError::operation)?;
             let paths = match clipboard.get().file_list() {
                 Ok(paths) => paths,
@@ -36,6 +36,11 @@ pub(super) fn perform(app: &AppHandle, label: &str, body: &[u8]) -> Result<Value
                 Err(error) => return Err(ApiError::operation(error)),
             };
             if paths.len() > 256 { return Err(ApiError::limit("剪贴板文件超过 256 项")); }
+            if request["op"] == "readForRename" {
+                super::batch_rename::authorize(&runtime::data_id(app, label).ok_or_else(ApiError::closed)?,
+                    paths.iter().map(PathBuf::as_path));
+                return Ok(json!(paths));
+            }
             paths.iter().map(|path| {
                 files::checked_path(path)?;
                 let metadata = std::fs::metadata(path).map_err(ApiError::io)?;

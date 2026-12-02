@@ -147,7 +147,25 @@ export interface FileSystem {
   mkdir(path: string): Promise<boolean>;
   readDir(path: string): Promise<{ name: string; isFile: boolean; isDirectory: boolean; isSymlink: boolean }[]>;
   stat(path: string): Promise<{ isFile: boolean; isDirectory: boolean; size: number; modifiedAt: number | null }>;
+  pickRenameEntries(options?: FileDialogOptions): Promise<string[] | null>;
+  getCopiedRenamePaths(): Promise<string[]>;
+  inspectRenameEntries(paths: string[]): Promise<RenameInspection>;
+  checkRenameBatch(changes: RenameChange[]): Promise<Record<string, string>>;
+  executeRenameBatch(changes: RenameChange[]): Promise<RenameResult>;
 }
+export interface RenameChange { id: string; path: string; identity: string; name: string }
+export interface RenameEntry extends RenameChange {
+  parent: string;
+  directory: boolean;
+  size: number | null;
+  createdAt: number | null;
+  modifiedAt: number | null;
+}
+export interface RenameInspection { entries: RenameEntry[]; errors: { path: string; message: string }[] }
+export type RenameResult = { cancelled: true }
+  | { ok: false; issues: Record<string, string> }
+  | { ok: false; error: string; remaining: { original: string; current: string }[] }
+  | ({ ok: true; moved: { id: string; from: string; to: string; directory: boolean }[] } & RenameInspection);
 export interface PluginWindow {
   /** 当前窗口句柄的 id 为 null；子窗口句柄具有宿主生成的 id。 */
   readonly id: string | null;

@@ -269,6 +269,11 @@
     mkdir: (path) => hostRequest("files", { op: "mkdir", path }),
     readDir: (path) => hostRequest("files", { op: "readDir", path }),
     stat: (path) => hostRequest("files", { op: "stat", path }),
+    pickRenameEntries: (options = {}) => hostRequest("files", { op: "renameDialog", options }),
+    getCopiedRenamePaths: () => hostRequest("file-clipboard", { op: "readForRename" }),
+    inspectRenameEntries: (paths) => hostRequest("files", { op: "renameInspect", paths }),
+    checkRenameBatch: (changes) => hostRequest("files", { op: "renameCheck", changes }),
+    executeRenameBatch: (changes) => hostRequest("files", { op: "renameExecute", changes }),
   });
   async function copyImage(input) {
     if (input instanceof HTMLCanvasElement) input = input.toDataURL("image/png");

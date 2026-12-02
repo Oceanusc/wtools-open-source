@@ -94,6 +94,7 @@ pub(super) fn resolve(id: &str, text: &str, write: bool) -> Result<PathBuf, ApiE
 
 pub(super) fn cleanup(id: &str) {
     if let Ok(mut grants) = GRANTS.lock() { grants.remove(id); }
+    super::batch_rename::cleanup(id);
 }
 
 fn grant(id: &str, path: PathBuf, directory: bool, writable: bool) -> Result<String, ApiError> {
@@ -111,7 +112,7 @@ fn grant(id: &str, path: PathBuf, directory: bool, writable: bool) -> Result<Str
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn dialog(app: &AppHandle, label: &str, id: &str, save: bool, value: &Value) -> Result<Value, ApiError> {
+fn dialog(app: &AppHandle, label: &str, id: &str, save: bool, rename: bool, value: &Value) -> Result<Value, ApiError> {
     if !runtime::interactive(app, label) { return Err(ApiError::denied("请先激活插件窗口再选择文件")); }
     let options: Options = serde_json::from_value(value.clone()).map_err(|_| "无效的文件对话框选项")?;
     if options.title.len() > 512 || options.filters.len() > 16 || options.properties.iter().any(|p| !matches!(p.as_str(), "openFile" | "openDirectory" | "multiSelections")) {
@@ -151,6 +152,12 @@ fn dialog(app: &AppHandle, label: &str, id: &str, save: bool, value: &Value) -> 
         return Err(ApiError::denied("插件已关闭或文件权限已撤销"));
     }
     let Some(paths) = paths else { return Ok(Value::Null); };
+    if rename {
+        let paths = paths.into_iter().map(|path| path.into_path().map_err(ApiError::operation))
+            .collect::<Result<Vec<_>, _>>()?;
+        super::batch_rename::authorize(id, paths.iter().map(PathBuf::as_path));
+        return Ok(json!(paths));
+    }
     let paths = paths.into_iter().map(|path| {
         grant(id, path.into_path().map_err(ApiError::operation)?, directory && !save, save || directory)
     }).collect::<Result<Vec<_>, ApiError>>()?;
@@ -166,7 +173,10 @@ pub(super) fn perform(app: &AppHandle, label: &str, body: &[u8]) -> Result<Value
     match op {
         "dataPath" => return Ok(json!(root(&id, false)?.to_string_lossy())),
         "tempPath" => return Ok(json!(root(&id, true)?.to_string_lossy())),
-        "openDialog" | "saveDialog" => return dialog(app, label, &id, op == "saveDialog", &request["options"]),
+        "openDialog" | "saveDialog" | "renameDialog" =>
+            return dialog(app, label, &id, op == "saveDialog", op == "renameDialog", &request["options"]),
+        "renameInspect" | "renameCheck" | "renameExecute" =>
+            return super::batch_rename::perform(app, label, &id, op, &request),
         _ => {}
     }
     let _guard = IO.lock().map_err(|_| "文件操作锁不可用")?;

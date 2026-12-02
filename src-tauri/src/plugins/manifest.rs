@@ -57,11 +57,12 @@ pub(super) struct PluginSetting {
     pub height: u32,
     pub min_width: u32,
     pub min_height: u32,
+    pub rename_drop: bool,
 }
 
 impl Default for PluginSetting {
     fn default() -> Self {
-        Self { width: 800, height: 570, min_width: 410, min_height: 300 }
+        Self { width: 800, height: 570, min_width: 410, min_height: 300, rename_drop: false }
     }
 }
 

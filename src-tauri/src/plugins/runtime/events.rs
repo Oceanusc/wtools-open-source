@@ -5,7 +5,7 @@ use std::{collections::{HashMap, VecDeque}, sync::{Condvar, LazyLock, Mutex}, ti
 use tauri::{AppHandle, Manager};
 
 pub(in crate::plugins) const ROUTE: &str = "/_wtools/runtime";
-pub(super) const FEATURES: &[&str] = &["lifecycle.ready", "lifecycle.out", "files", "clipboard.image", "clipboard.files", "input.paste", "input.typeString", "screen.displays", "screen.capture", "screen.color", "plugins.redirect", "ai.chat", "ai.tools", "tools.mcp", "notifications.system", "features.dynamic", "schedules", "network.stream", "windows", "windows.ready", "windows.messaging", "windows.requests", "database.persistence", "database.conflicts", "database.changes", "database.bulk", "database.sync", "errors.codes"];
+pub(super) const FEATURES: &[&str] = &["lifecycle.ready", "lifecycle.out", "files", "files.rename", "clipboard.image", "clipboard.files", "input.paste", "input.typeString", "screen.displays", "screen.capture", "screen.color", "plugins.redirect", "ai.chat", "ai.tools", "tools.mcp", "notifications.system", "features.dynamic", "schedules", "network.stream", "windows", "windows.ready", "windows.messaging", "windows.requests", "database.persistence", "database.conflicts", "database.changes", "database.bulk", "database.sync", "errors.codes"];
 const QUEUE_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]

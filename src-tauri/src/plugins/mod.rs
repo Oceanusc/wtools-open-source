@@ -8,6 +8,7 @@ pub(crate) mod database;
 mod database_sync;
 mod api_error;
 mod files;
+mod batch_rename;
 mod image_clipboard;
 mod file_clipboard;
 mod screen;

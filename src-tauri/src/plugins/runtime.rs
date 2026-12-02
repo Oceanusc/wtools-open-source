@@ -131,6 +131,9 @@ pub(super) fn activate(window: &tauri::WebviewWindow, packet: &Value) -> Result<
         return Err("插件未获输入内容所需的剪贴板或文件权限".into());
     }
     let params = serde_json::to_string(packet).map_err(|error| error.to_string())?;
+    if let Some(id) = data_id(window.app_handle(), window.label()) {
+        super::batch_rename::authorize_enter(&id, packet);
+    }
     let state = window.state::<Running>();
     {
         let mut running = state.0.lock().unwrap();
@@ -279,6 +282,9 @@ pub(super) fn ensure_window(
         });
     }
     events::register(&window_label);
+    if let Some(packet) = bootstrap_data.get("firstEnter") {
+        super::batch_rename::authorize_enter(&installed.id, packet);
+    }
     let external_app = app.clone();
     let external_label = window_label.clone();
     let mut builder =
@@ -314,6 +320,7 @@ pub(super) fn ensure_window(
         Err(e) => {
             events::remove(app, &window_label);
             state.0.lock().unwrap().remove(&window_label);
+            super::files::cleanup(&installed.id);
             return Err(format!("无法创建插件窗口：{e}"));
         }
     };
@@ -329,10 +336,23 @@ pub(super) fn ensure_window(
         events::remove(app, &window_label);
         let _ = window.destroy();
         state.0.lock().unwrap().remove(&window_label);
+        super::files::cleanup(&installed.id);
         super::network::cancel_all(app, &window_label);
         return Err(format!("无法设置插件窗口：{error}"));
     }
     let handle = app.clone();
+    if manifest.plugin_setting.rename_drop {
+        let handle = app.clone();
+        let label = window_label.clone();
+        window.on_webview_event(move |event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let paths = paths.clone();
+                let handle = handle.clone();
+                let label = label.clone();
+                tauri::async_runtime::spawn_blocking(move || super::batch_rename::drop_paths(&handle, &label, &paths));
+            }
+        });
+    }
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::CloseRequested { .. }) { events::lifecycle(&handle, &window_label, "close"); }
         if matches!(event, WindowEvent::Focused(false)) {
