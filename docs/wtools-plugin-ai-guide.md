@@ -388,7 +388,7 @@ const result = await api.ai({
 
 对话框 `options` 支持 `title`、本地绝对路径 `defaultPath`、`filters: [{ name, extensions: ["txt"] }]`；仅打开对话框支持 `properties`。接口不提供任意磁盘删除或执行文件的能力。
 
-从 WTools 0.8.1 起，`hasCapability("files.rename")` 表示宿主支持批量重命名。通过 `fs.pickRenameEntries(options)`、`fs.getCopiedRenamePaths()` 或启动器的 `files` 入口取得会话内的精确路径授权。设置 `pluginSetting.renameDrop: true` 可接收插件窗口的系统拖放，监听 `window` 的 `wtools-rename-drop` 事件可读取 `event.detail` 路径数组。重命名授权仅允许读取命名所需的元数据和更改这些项目的名称。
+从 WTools 0.8.1 起，`hasCapability("files.rename")` 表示宿主支持批量重命名。通过 `fs.pickRenameEntries(options)`、`fs.getCopiedRenamePaths()` 或启动器的 `files` 入口取得会话内的精确路径授权。从 WTools 0.8.2 起，设置 `pluginSetting.renameDrop: true` 可接收插件窗口的系统拖放，监听 `window` 的 `wtools-rename-drop` 事件可读取 `event.detail` 路径数组。重命名授权仅允许读取命名所需的元数据和更改这些项目的名称。
 
 调用 `fs.inspectRenameEntries(paths)` 获取每个项目的路径、名称、身份和时间等信息。把路径、ID、身份以及新名称传给 `fs.checkRenameBatch(changes)` 预览冲突。每批最多 256 项，目标须在原目录。前台调用 `fs.executeRenameBatch(changes)` 后，宿主显示确认对话框，执行前重新检查，并在失败时尝试恢复原名。返回数据包含更新后的项目，或需要手动恢复的路径。
 

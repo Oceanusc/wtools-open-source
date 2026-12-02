@@ -341,19 +341,16 @@ pub(super) fn ensure_window(
         return Err(format!("无法设置插件窗口：{error}"));
     }
     let handle = app.clone();
-    if manifest.plugin_setting.rename_drop {
-        let handle = app.clone();
-        let label = window_label.clone();
-        window.on_webview_event(move |event| {
-            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+    let rename_drop = manifest.plugin_setting.rename_drop;
+    window.on_window_event(move |event| {
+        if rename_drop {
+            if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let paths = paths.clone();
                 let handle = handle.clone();
-                let label = label.clone();
+                let label = window_label.clone();
                 tauri::async_runtime::spawn_blocking(move || super::batch_rename::drop_paths(&handle, &label, &paths));
             }
-        });
-    }
-    window.on_window_event(move |event| {
+        }
         if matches!(event, WindowEvent::CloseRequested { .. }) { events::lifecycle(&handle, &window_label, "close"); }
         if matches!(event, WindowEvent::Focused(false)) {
             screenshot::cancel_on_blur(&handle, &window_label);
