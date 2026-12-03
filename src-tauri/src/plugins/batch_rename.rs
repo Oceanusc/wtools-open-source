@@ -111,12 +111,16 @@ pub(super) fn authorize_enter(id: &str, packet: &Value) {
 }
 
 fn resolve(id: &str, input: &str) -> Result<PathBuf, ApiError> {
+    let path = canonical(Path::new(input))?;
     let allowed = GRANTS
         .lock()
         .ok()
-        .and_then(|grants| grants.get(id)?.get(input).cloned())
+        .and_then(|grants| {
+            let paths = grants.get(id)?;
+            // Renaming rebuilds grant keys from canonical paths; accept equivalent input aliases.
+            paths.get(input).or_else(|| paths.get(display(&path))).cloned()
+        })
         .ok_or_else(|| ApiError::denied("请先选择该文件，或从启动器、文件拖放和剪贴板导入"))?;
-    let path = canonical(Path::new(input))?;
     if path != allowed {
         return Err(ApiError::denied("选定路径已变化，请重新添加"));
     }
@@ -670,6 +674,55 @@ mod tests {
         transaction(&moves).1.unwrap();
         assert_eq!(fs::read_to_string(&a).unwrap(), "A");
         assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+        cleanup(id);
+    }
+
+    #[test]
+    fn renamed_directory_keeps_path_aliases_and_exact_child_grants() {
+        let root = Scratch::new();
+        let folder = root.0.join("Folder");
+        let child = folder.join("Selected.txt");
+        let sibling = folder.join("Private.txt");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&child, "selected").unwrap();
+        fs::write(&sibling, "private").unwrap();
+        let id = "path-aliases";
+        authorize(id, [&folder, &child].into_iter().map(PathBuf::as_path));
+
+        let (moves, issues) = prepare(id, &[change(&folder, "RenamedFolder")]);
+        assert!(issues.is_empty(), "{issues:?}");
+        let (current, result) = transaction(&moves);
+        result.unwrap();
+        update_grants(id, &moves, &current);
+
+        let renamed = root.0.join("RenamedFolder");
+        let alias = root.0.join("renamedfolder").join("SELECTED.txt");
+        assert_eq!(
+            resolve(id, alias.to_str().unwrap()).unwrap(),
+            canonical(&renamed.join("Selected.txt")).unwrap()
+        );
+        assert_eq!(
+            resolve(id, renamed.join("Private.txt").to_str().unwrap())
+                .unwrap_err()
+                .code,
+            "ERR_PERMISSION_DENIED"
+        );
+        assert_eq!(
+            resolve("other-plugin", alias.to_str().unwrap()).unwrap_err().code,
+            "ERR_PERMISSION_DENIED"
+        );
+
+        let (moves, issues) = prepare(id, &[change(&renamed, "Folder")]);
+        assert!(issues.is_empty(), "{issues:?}");
+        let (current, result) = transaction(&moves);
+        result.unwrap();
+        update_grants(id, &moves, &current);
+        let restored_alias = root.0.join("folder").join("SELECTED.txt");
+        assert_eq!(
+            resolve(id, restored_alias.to_str().unwrap()).unwrap(),
+            canonical(&child).unwrap()
+        );
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "private");
         cleanup(id);
     }
 
