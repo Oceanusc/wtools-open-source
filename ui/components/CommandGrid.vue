@@ -298,11 +298,11 @@ defineExpose({
 }
 
 .app-item:hover {
-  background: var(--hover-bg);
+  background: color-mix(in srgb, var(--text-color) 5%, transparent);
 }
 
 .app-item.selected {
-  background: var(--active-bg);
+  background: color-mix(in srgb, var(--text-color) 11%, transparent);
 }
 
 .app-icon {
