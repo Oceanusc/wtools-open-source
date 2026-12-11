@@ -34,6 +34,7 @@ fn main() {
         "set_command_options",
         "startup_at_login",
         "check_app_update",
+        "install_app_update",
         "open_app_update_page",
         "launcher_wake_config",
         "launcher_wake_block_last",

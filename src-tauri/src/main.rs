@@ -119,6 +119,7 @@ fn main() {
             launcher::command_manager::set_command_options,
             app::startup::startup_at_login,
             app::updates::check_app_update,
+            app::updates::install_app_update,
             app::updates::open_app_update_page,
             input::wake::launcher_wake_config,
             input::wake::launcher_wake_block_last,

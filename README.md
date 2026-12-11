@@ -2,7 +2,7 @@
 
 WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称、拼音或首字母查找应用和系统设置，通过 Everything 搜索本地文件，还提供剪贴板历史、超级面板和独立的 Web 插件窗口。
 
-当前源码版本为 **0.8.4**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
+当前源码版本为 **0.8.5**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
 
 使用问题和功能建议可提交到 [GitHub Issues](https://github.com/Oceanusc/wtools-open-source/issues)。
 
@@ -73,7 +73,9 @@ WTools 将数据保存在 **%LOCALAPPDATA%\WTools** 下。
 
 「设置中心 → 数据同步」可连接私有同步服务器。设置同步涵盖主题、搜索布局、紧凑顶部栏和固定项。插件二进制附件通过「同步插件附件」单独处理。[同步操作](docs/guide.md#本地插件与数据同步)
 
-升级便携版前，从托盘退出 WTools，再完整解压新版。如果此前使用了不同的数据目录，可先备份旧目录，并确认新版数据目录尚未创建，再迁移到 `%LOCALAPPDATA%\WTools`。EXE 路径变更后，可在新版的「通用设置 → 开机自启」重新登记启动路径。
+在「通用设置 → 软件更新」检查到新版后，点击「立即更新」。WTools 下载对应的发布资产并校验 SHA-256，然后退出。安装版沿用现有的 NSIS 安装位置，便携版替换当前目录中的 EXE，更新完成后自动重新打开。也可以用「查看下载」手动升级。
+
+手动升级便携版前，从托盘退出 WTools，再完整解压新版。如果此前使用了不同的数据目录，可先备份旧目录，并确认新版数据目录尚未创建，再迁移到 `%LOCALAPPDATA%\WTools`。EXE 路径变更后，可在新版的「通用设置 → 开机自启」重新登记启动路径。
 
 ## 从源码构建
 

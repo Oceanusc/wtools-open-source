@@ -44,7 +44,9 @@ const {
   retentionError,
   saveRetentionDays,
 } = props.settings.clipboard;
-const { updateVersion, checkingUpdate, checkUpdate, openUpdatePage } = props.settings.updates;
+const {
+  updateVersion, checkingUpdate, installingUpdate, checkUpdate, installUpdate, openUpdatePage,
+} = props.settings.updates;
 
 const showHotkeyQuickActions = ref(false);
 const hotkeySaving = ref(false);
@@ -225,11 +227,16 @@ function report(...args) {
       <div class="setting-item">
         <div class="setting-label">
           <span>软件更新</span>
-          <span v-if="updateVersion" class="setting-desc" role="status">可下载 v{{ updateVersion }}</span>
+          <span v-if="updateVersion" class="setting-desc" role="status">
+            {{ installingUpdate ? "正在下载并校验更新…" : `可更新至 v${updateVersion}` }}
+          </span>
         </div>
         <div class="setting-control">
-          <button v-if="updateVersion" class="control-btn" type="button" @click="openUpdatePage">查看下载</button>
-          <button class="control-btn" type="button" :disabled="checkingUpdate" @click="checkUpdate(true)">
+          <button v-if="updateVersion" class="control-btn primary" type="button" :disabled="checkingUpdate || installingUpdate" @click="installUpdate">
+            立即更新
+          </button>
+          <button v-if="updateVersion" class="control-btn" type="button" :disabled="installingUpdate" @click="openUpdatePage">查看下载</button>
+          <button class="control-btn" type="button" :disabled="checkingUpdate || installingUpdate" @click="checkUpdate(true)">
             {{ checkingUpdate ? "正在检查…" : "检查更新" }}
           </button>
         </div>

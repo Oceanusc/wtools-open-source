@@ -147,6 +147,7 @@ export const launcherHost = {
   clipboardRetention: (days: number | null): Promise<number> => invoke("clipboard_retention", { days }),
   startupAtLogin: (enabled: boolean | null): Promise<boolean> => invoke("startup_at_login", { enabled }),
   checkAppUpdate: (): Promise<string | null> => invoke("check_app_update"),
+  installAppUpdate: (version: string): Promise<void> => invoke("install_app_update", { version }),
   openAppUpdatePage: (): Promise<void> => invoke("open_app_update_page"),
   setShortcut: (request: ShortcutRequest): Promise<string> => invoke("set_shortcut", request),
   setShortcutCapture: (recording: boolean): Promise<void> => invoke("set_shortcut_capture", { recording }),

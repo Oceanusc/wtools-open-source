@@ -33,7 +33,9 @@ const {
 } = launcherSettings.appearance;
 const { searchPlaceholder, showRecentInSearch, showMatchRecommendation, autoClear, general, loadGeneralSettings } = launcherSettings.general;
 const { loadRetentionDays } = launcherSettings.clipboard;
-const { updatePrompt, checkUpdate, dismissUpdate, openUpdatePage } = launcherSettings.updates;
+const {
+  updatePrompt, checkingUpdate, checkUpdate, installingUpdate, installUpdate, dismissUpdate, openUpdatePage,
+} = launcherSettings.updates;
 
 const view = ref("launch");
 const query = ref("");
@@ -289,9 +291,12 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="updatePrompt" ref="updateBanner" class="app-update">
-        <span role="status">发现 WTools 新版本 v{{ updatePrompt }}</span>
-        <button type="button" class="control-btn primary" @click="openUpdatePage">查看下载</button>
-        <button type="button" class="control-btn" @click="dismissUpdatePrompt">稍后</button>
+        <span role="status">{{ installingUpdate ? "正在下载并校验更新…" : `发现 WTools 新版本 v${updatePrompt}` }}</span>
+        <button type="button" class="control-btn primary" :disabled="checkingUpdate || installingUpdate" @click="installUpdate">
+          立即更新
+        </button>
+        <button type="button" class="control-btn" :disabled="installingUpdate" @click="openUpdatePage">查看下载</button>
+        <button type="button" class="control-btn" :disabled="installingUpdate" @click="dismissUpdatePrompt">稍后</button>
       </div>
 
       <div ref="resultsArea" class="scrollable-content" :style="{ maxHeight: (compactHeader ? 556 : 542) + 'px' }"
