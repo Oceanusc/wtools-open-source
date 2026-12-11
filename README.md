@@ -2,7 +2,7 @@
 
 WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称、拼音或首字母查找应用和系统设置，通过 Everything 搜索本地文件，还提供剪贴板历史、超级面板和独立的 Web 插件窗口。
 
-当前源码版本为 **0.8.3**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
+当前源码版本为 **0.8.4**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
 
 使用问题和功能建议可提交到 [GitHub Issues](https://github.com/Oceanusc/wtools-open-source/issues)。
 
