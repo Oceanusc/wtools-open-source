@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File, io::Read, os::windows::io::AsRawHandle, path::Path,
-    sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex},
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, mpsc, Mutex},
     time::Duration,
 };
 use tauri::{AppHandle, Manager, WebviewWindowBuilder};
@@ -108,7 +108,7 @@ pub(crate) enum Preview {
     Unavailable,
 }
 
-fn read_preview(path: &str) -> Result<Preview, String> {
+fn read_preview(path: &str, cancelled: &AtomicBool) -> Result<Preview, String> {
     let path = valid_path(path)?;
     let extension = path
         .extension()
@@ -127,6 +127,7 @@ fn read_preview(path: &str) -> Result<Preview, String> {
     if !path.is_file() {
         return Ok(Preview::Unavailable);
     }
+    check_preview_cancelled(cancelled)?;
     let file = File::open(path).map_err(|error| format!("无法读取预览：{error}"))?;
     let limit = if media_type.is_some() {
         MAX_IMAGE_BYTES
@@ -134,9 +135,18 @@ fn read_preview(path: &str) -> Result<Preview, String> {
         MAX_TEXT_BYTES
     };
     let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("无法读取预览：{error}"))?;
+    let mut reader = file.take(limit + 1);
+    let mut chunk = [0; 32 * 1024];
+    loop {
+        check_preview_cancelled(cancelled)?;
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("无法读取预览：{error}")),
+        }
+    }
+    check_preview_cancelled(cancelled)?;
     let truncated = bytes.len() > limit as usize;
     if let Some(media_type) = media_type {
         return Ok(if truncated {
@@ -165,24 +175,36 @@ impl Drop for PreviewSlot {
     }
 }
 
+fn check_preview_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
+    if cancelled.load(Ordering::Relaxed) { return Err("文件预览已取消".into()); }
+    Ok(())
+}
+
 fn timed_preview(
     timeout: Duration,
-    read: impl FnOnce() -> Result<Preview, String> + Send + 'static,
+    read: impl FnOnce(&AtomicBool) -> Result<Preview, String> + Send + 'static,
 ) -> Result<Preview, String> {
     READERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
         .map_err(|_| "文件预览繁忙，请稍后重试。")?;
     let slot = PreviewSlot;
     let (tx, rx) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancelled);
     let worker = std::thread::Builder::new().name("file-preview".into()).spawn(move || {
         let _slot = slot;
-        let _ = tx.send(read());
+        let _ = tx.send(check_preview_cancelled(&signal).and_then(|_| read(&signal)));
     }).map_err(|error| error.to_string())?;
     match rx.recv_timeout(timeout) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Disconnected) => Err("文件预览任务已中断".into()),
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            cancelled.store(true, Ordering::Relaxed);
             // The join handle owns a valid thread handle until dropped.
-            unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(worker.as_raw_handle()); }
+            if unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(worker.as_raw_handle()) } == 0 {
+                let error = std::io::Error::last_os_error();
+                // ERROR_NOT_FOUND means that no synchronous operation was pending.
+                if error.raw_os_error() != Some(1168) { eprintln!("取消文件预览失败：{error}"); }
+            }
             Err("文件预览超时，请稍后重试。".into())
         }
     }
@@ -191,20 +213,23 @@ fn timed_preview(
 #[test]
 fn preview_timeout_allows_followup_reads() {
     let (release, wait) = mpsc::channel::<()>();
-    let result = timed_preview(Duration::from_millis(20), move || {
+    let (observed, signal) = mpsc::channel();
+    let result = timed_preview(Duration::from_millis(100), move |cancelled| {
         let _ = wait.recv();
+        let _ = observed.send(check_preview_cancelled(cancelled).is_err());
         Ok(Preview::Unavailable)
     });
     assert!(matches!(result, Err(message) if message.contains("超时")));
-    let result = timed_preview(Duration::from_secs(2), || Ok(Preview::Unavailable));
+    let result = timed_preview(Duration::from_secs(2), |_| Ok(Preview::Unavailable));
     drop(release);
+    assert_eq!(signal.recv_timeout(Duration::from_secs(2)), Ok(true));
     assert!(matches!(result, Ok(Preview::Unavailable)));
 }
 
 #[tauri::command]
 pub(crate) async fn local_search_preview(path: String) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        timed_preview(Duration::from_secs(7), move || read_preview(&path))
+        timed_preview(Duration::from_secs(7), move |cancelled| read_preview(&path, cancelled))
     })
         .await
         .map_err(|error| error.to_string())?

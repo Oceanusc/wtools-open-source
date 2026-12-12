@@ -1,32 +1,39 @@
-// Coalesce visibility notifications into one bounded host request at a time.
+// One batch per search. Allow a new search to pass one slow, obsolete batch.
 export function createHistoryPreviews(load, currentRevision) {
   const waiting = new Set();
-  let running = false;
+  const active = new Set();
   let generation = 0;
+  let scheduled = false;
 
-  async function drain() {
-    while (waiting.size) {
-      const batch = [...waiting].slice(0, 8);
-      const revision = currentRevision();
-      const token = generation;
-      for (const record of batch) waiting.delete(record);
-      try {
-        const results = await load({ revision, indices: batch.map((record) => record.index) });
-        if (token !== generation || revision !== currentRevision()) continue;
-        batch.forEach((record, index) => {
-          const next = results[index];
-          if (next?.id === record.id && (record.kind !== "image" || next.image)) Object.assign(record, next);
-          else record.failed = true;
-        });
-      } catch {
-        if (token === generation && revision === currentRevision()) {
-          for (const record of batch) record.failed = true;
-        }
-      } finally {
-        for (const record of batch) record.pending = false;
-      }
+  function drain() {
+    scheduled = false;
+    if (!waiting.size || active.size >= 2 || [...active].some(job => job.token === generation)) return;
+    const batch = [...waiting].slice(0, 8);
+    const revision = currentRevision();
+    const token = generation;
+    const job = { token };
+    active.add(job);
+    for (const record of batch) waiting.delete(record);
+
+    function finish(results = []) {
+      if (!active.delete(job)) return;
+      clearTimeout(timer);
+      batch.forEach((record, index) => {
+        record.pending = false;
+        if (token !== generation || revision !== currentRevision()) return;
+        const next = results[index];
+        if (next?.id === record.id && (record.kind !== "image" || next.image)) Object.assign(record, next);
+        else record.failed = true;
+      });
+      drain();
     }
-    running = false;
+
+    const timer = setTimeout(finish, 8000);
+    try {
+      load({ revision, indices: batch.map((record) => record.index) }).then(finish, () => finish());
+    } catch {
+      finish();
+    }
   }
 
   function request(record) {
@@ -34,10 +41,14 @@ export function createHistoryPreviews(load, currentRevision) {
     record.pending = true;
     record.failed = false;
     waiting.add(record);
-    if (!running) {
-      running = true;
+    if (!scheduled) {
+      scheduled = true;
       queueMicrotask(drain);
     }
+  }
+
+  function cancel(record) {
+    if (waiting.delete(record)) record.pending = false;
   }
 
   function clear() {
@@ -46,5 +57,5 @@ export function createHistoryPreviews(load, currentRevision) {
     waiting.clear();
   }
 
-  return { request, clear };
+  return { request, cancel, clear };
 }

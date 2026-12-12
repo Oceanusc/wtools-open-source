@@ -4,7 +4,6 @@
     ref="imgRef"
     :src="displaySrc"
     :class="['adaptive-icon', adaptiveClass]"
-    :style="adaptiveStyle"
     v-bind="$attrs"
     @error="onError"
   />
@@ -35,7 +34,6 @@ const analysisResult = ref<{
 
 const isVisible = ref(false)
 const imgRef = ref<HTMLImageElement>()
-let observer: IntersectionObserver | null = null
 const TRANSPARENT_PIXEL =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3C/svg%3E"
 
@@ -76,57 +74,14 @@ const adaptiveClass = computed(() => {
   return ''
 })
 
-// 计算自适应样式
-const adaptiveStyle = computed(() => {
-  if (props.forceAdaptive || !analysisResult.value?.needsAdaptation) {
-    return {}
-  }
-
-  // 可以在这里添加更复杂的颜色映射逻辑
-  return {}
-})
-
 // 错误处理
 function onError(event: Event): void {
   emit('error', event)
 }
 
-// 设置 IntersectionObserver 懒加载
-function setupObserver(): void {
-  cleanupObserver()
-
-  if (!imgRef.value) return
-
-  observer = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          isVisible.value = true
-          // 可见后触发图片分析
-          if (props.src) {
-            analyzeImage()
-          }
-          // 一旦可见就停止观察
-          observer?.disconnect()
-          observer = null
-          break
-        }
-      }
-    },
-    {
-      // 提前 200px 开始加载，提升滚动体验
-      rootMargin: '200px'
-    }
-  )
-
-  observer.observe(imgRef.value)
-}
-
-function cleanupObserver(): void {
-  if (observer) {
-    observer.disconnect()
-    observer = null
-  }
+function reveal() {
+  isVisible.value = true
+  if (props.src) analyzeImage()
 }
 
 // 监听 src 变化，重新分析（仅在已可见时）
@@ -141,15 +96,32 @@ watch(
 )
 
 onMounted(() => {
-  setupObserver()
+  if (!imgRef.value) return
+  callbacks.set(imgRef.value, reveal)
+  observer.observe(imgRef.value)
 })
 
 onBeforeUnmount(() => {
-  cleanupObserver()
+  if (imgRef.value) stopObserving(imgRef.value)
 })
 </script>
 
 <script lang="ts">
+const callbacks = new WeakMap<Element, () => void>()
+const observer = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue
+    const reveal = callbacks.get(entry.target)
+    stopObserving(entry.target)
+    reveal?.()
+  }
+}, { rootMargin: '200px' })
+
+function stopObserving(element: Element) {
+  observer.unobserve(element)
+  callbacks.delete(element)
+}
+
 export default {
   name: 'AdaptiveIcon',
   inheritAttrs: false

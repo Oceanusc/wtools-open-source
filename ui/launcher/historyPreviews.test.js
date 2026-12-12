@@ -76,3 +76,50 @@ test("allows retry after failure and skips cancelled work", async () => {
   assert.equal(row.deferred, false);
   assert.equal(row.failed, false);
 });
+
+test("drops queued offscreen images and lets a new search bypass stale work", async () => {
+  const calls = [];
+  let revision = 1;
+  const queue = createHistoryPreviews(({ indices }) => {
+    const job = Promise.withResolvers();
+    calls.push({ indices, ...job });
+    return job.promise;
+  }, () => revision);
+  const rows = records(10);
+  rows.forEach(queue.request);
+  await Promise.resolve();
+  queue.cancel(rows[8]);
+  assert.equal(rows[8].pending, false);
+  calls[0].resolve([]);
+  await Promise.resolve();
+  assert.deepEqual(calls[1].indices, [9]);
+  revision++;
+  queue.clear();
+  const [next] = records(1);
+  queue.request(next);
+  await Promise.resolve();
+  assert.equal(calls.length, 3);
+  calls[2].resolve([{ id: "0", deferred: false }]);
+  calls[1].resolve([]);
+  await Promise.resolve();
+  assert.equal(next.deferred, false);
+  assert.equal(rows[9].failed, false);
+});
+
+test("a timed out response cannot overwrite a retry in the same search", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const slow = Promise.withResolvers();
+  let calls = 0;
+  const queue = createHistoryPreviews(() => ++calls === 1 ? slow.promise :
+    Promise.resolve([{ id: "0", text: "fresh", deferred: false }]), () => 1);
+  const [row] = records(1);
+  queue.request(row);
+  await Promise.resolve();
+  t.mock.timers.tick(8000);
+  assert.equal(row.failed, true);
+  queue.request(row);
+  await Promise.resolve();
+  slow.resolve([{ id: "0", text: "stale" }]);
+  await Promise.resolve();
+  assert.equal(row.text, "fresh");
+});

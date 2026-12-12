@@ -61,10 +61,10 @@ watch([records, () => props.loading, list], ([items, loading, root], _, cleanup)
   if (loading || !root) return;
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      observer.unobserve(entry.target);
       const item = items[Number(entry.target.dataset.imageIndex)];
-      if (item && items === records.value) loadPreview(item);
+      if (!item || items !== records.value) continue;
+      if (entry.isIntersecting) loadPreview(item);
+      else if (!expanded.value.has(item.id)) previews.cancel(item);
     }
   }, { root, rootMargin: "120px" });
   cleanup(() => {

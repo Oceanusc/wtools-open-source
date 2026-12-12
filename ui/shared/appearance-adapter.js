@@ -1,21 +1,38 @@
 import { onMounted, onUnmounted, ref } from "vue";
 
-export function useColorScheme() {
+let scheme;
+let subscribers = 0;
+
+function createColorScheme() {
   const preference = window.matchMedia("(prefers-color-scheme: dark)");
   const root = document.documentElement;
   const read = () => root.dataset.theme === "dark" || (root.dataset.theme === "system" && preference.matches);
   const isDark = ref(read());
   const update = () => { isDark.value = read(); };
   const observer = new MutationObserver(update);
+  return {
+    isDark,
+    start() {
+      update();
+      observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+      preference.addEventListener("change", update);
+    },
+    stop() {
+      observer.disconnect();
+      preference.removeEventListener("change", update);
+    },
+  };
+}
+
+export function useColorScheme() {
+  scheme ??= createColorScheme();
   onMounted(() => {
-    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-    preference.addEventListener("change", update);
+    if (++subscribers === 1) scheme.start();
   });
   onUnmounted(() => {
-    observer.disconnect();
-    preference.removeEventListener("change", update);
+    if (--subscribers === 0) scheme.stop();
   });
-  return { isDark };
+  return { isDark: scheme.isDark };
 }
 
 const noAdaptation = { isSimpleIcon: false, mainColor: null, isDark: false, needsAdaptation: false };

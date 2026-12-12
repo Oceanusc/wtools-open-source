@@ -281,7 +281,12 @@ pub(crate) struct SearchResponse {
 }
 
 // Overlap UTF-8 blocks so a match may span two blocks.
+#[cfg(test)]
 fn history_text_matches(record: &history::Record, lower_query: &str) -> bool {
+    matches_until_cancelled(record, lower_query, &AtomicBool::new(false))
+}
+
+fn matches_until_cancelled(record: &history::Record, lower_query: &str, cancelled: &AtomicBool) -> bool {
     let history::Stored::Text(text) = &record.payload else { return false };
     const BLOCK: usize = 8192;
     if lower_query.is_empty() {
@@ -289,20 +294,28 @@ fn history_text_matches(record: &history::Record, lower_query: &str) -> bool {
     }
     // Basic Han characters have no case mappings. Avoid allocating a lowercase
     // copy even when the surrounding text contains mixed-case Latin or Greek.
-    if lower_query.chars().all(|ch| ('一'..='鿿').contains(&ch)) {
-        return text.contains(lower_query);
+    let literal = lower_query.chars().all(|ch| ('一'..='鿿').contains(&ch));
+    if text.len() < BLOCK {
+        return if literal { text.contains(lower_query) } else { text.to_lowercase().contains(lower_query) };
     }
-    if text.len() < BLOCK || lower_query.len() > 256 || !record.ascii_case_only() {
-        return text.to_lowercase().contains(lower_query);
+    // Preserve contextual Unicode casing (e.g. final sigma) across block boundaries.
+    if !literal && !record.ascii_case_only(cancelled) {
+        return !cancelled.load(Ordering::Relaxed) && text.to_lowercase().contains(lower_query);
     }
-    let mut buffer = String::with_capacity(BLOCK);
+    let block = BLOCK.max(lower_query.len() * 2);
+    let mut buffer = String::new();
     let mut remaining = text.as_ref();
     loop {
-        let end = remaining.floor_char_boundary(BLOCK);
-        buffer.clear();
-        buffer.push_str(&remaining[..end]);
-        buffer.make_ascii_lowercase();
-        if buffer.contains(lower_query) { return true; }
+        if cancelled.load(Ordering::Relaxed) { return false; }
+        let end = remaining.floor_char_boundary(block);
+        let chunk = &remaining[..end];
+        let haystack = if literal { chunk } else {
+            buffer.clear();
+            buffer.push_str(chunk);
+            buffer.make_ascii_lowercase();
+            buffer.as_str()
+        };
+        if haystack.contains(lower_query) { return true; }
         if end == remaining.len() { return false; }
         let start = remaining.floor_char_boundary(end - lower_query.len() + 1);
         remaining = &remaining[start..];
@@ -350,6 +363,16 @@ fn history_matches_across_blocks_and_preserves_unicode() {
             assert_eq!(history_text_matches(&record, query), text.to_lowercase().contains(query));
         }
     }
+}
+
+#[test]
+fn cancelled_search_does_not_poison_case_cache() {
+    let text = "A".repeat(8190) + &"中".repeat(4000);
+    let record = history::Record::new("test".into(), Payload::Text(text.into()), false);
+    let query = "a".repeat(4000) + &"中".repeat(3000);
+    assert!(!matches_until_cancelled(&record, &query, &AtomicBool::new(true)));
+    assert!(history_text_matches(&record, &query));
+    assert!(history_text_matches(&record, &"中".repeat(3500)));
 }
 
 fn same_input(left: Option<&Payload>, right: Option<&Payload>) -> bool {
@@ -454,7 +477,7 @@ fn search_snapshot(
             .filter(|record| {
                 q.is_empty()
                     || match &record.payload {
-                        history::Stored::Text(_) => history_text_matches(record, &q),
+                        history::Stored::Text(_) => matches_until_cancelled(record, &q, cancelled),
                         history::Stored::Files(paths) => paths
                             .iter()
                             .any(|path| path.to_string_lossy().to_lowercase().contains(&q)),
@@ -472,10 +495,14 @@ fn search_snapshot(
             .collect::<Vec<_>>()
     });
     // Only summaries cross IPC until a record is visible or expanded.
-    let previews = history_rows.as_ref().map(|rows| rows.iter().take_while(|_| !cancelled.load(Ordering::Relaxed)).map(|row| {
-        let Action::History(record) = &row.action else { unreachable!() };
-        HistoryPreview::from_record(record, false)
-    }).collect::<Vec<_>>());
+    let history_ui = history_rows.as_ref().map(|rows| {
+        // History rows have no command bindings or pin keys.
+        let prefs = Preferences::default();
+        rows.iter().take_while(|_| !cancelled.load(Ordering::Relaxed)).map(|row| {
+            let Action::History(record) = &row.action else { unreachable!() };
+            UiRow::from_result(row, &prefs, Some(HistoryPreview::from_record(record, false)))
+        }).collect::<Vec<_>>()
+    });
     let waiting = started.map(|_| Instant::now());
     let mut s = state.lock().unwrap();
     if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
@@ -483,8 +510,8 @@ fn search_snapshot(
     if s.window.low_memory {
         return Err("启动器已休眠".into());
     }
-    let rows = if let Some(rows) = history_rows {
-        rows
+    let (rows, ui_rows) = if let Some(rows) = history_rows {
+        (rows, history_ui.unwrap_or_default())
     } else {
         let mut attempts = 0;
         loop {
@@ -501,6 +528,8 @@ fn search_snapshot(
             let snapshot = plugins.lock().unwrap().search_snapshot();
             let ranked = rank_rows(&query, &entries, &prefs, include_apps,
                 input.as_ref(), window.as_deref(), &snapshot, cancelled);
+            let ui_rows = ranked.iter().take_while(|_| !cancelled.load(Ordering::Relaxed))
+                .map(|row| UiRow::from_result(row, &prefs, None)).collect();
             let waiting = started.map(|_| Instant::now());
             s = state.lock().unwrap();
             if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
@@ -521,7 +550,7 @@ fn search_snapshot(
                 && include_apps == s.prefs.general.local_app_search && plugins.same_plugins(&snapshot)
                 && Arc::ptr_eq(&entries, &s.catalog.snapshot())
             {
-                break ranked;
+                break (ranked, ui_rows);
             }
             // Retry from a fresh snapshot without holding either lock during ranking.
             if attempts >= 3 {
@@ -530,15 +559,9 @@ fn search_snapshot(
         }
     };
     s.search.replace(rows, (!history).then_some(query));
-    let mut previews = previews.unwrap_or_default().into_iter();
     let response = SearchResponse {
         revision: s.search.revision(),
-        rows: s
-            .search
-            .rows
-            .iter()
-            .map(|row| UiRow::from_result(row, &s.prefs, previews.next()))
-            .collect(),
+        rows: ui_rows,
         input: if history {
             None
         } else {

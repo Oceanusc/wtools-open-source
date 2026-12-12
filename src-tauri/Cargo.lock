@@ -5577,7 +5577,7 @@ dependencies = [
 
 [[package]]
 name = "wtools"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "arboard",
  "base64 0.22.1",

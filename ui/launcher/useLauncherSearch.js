@@ -141,17 +141,26 @@ export function useLauncherSearch({
 
     // Finish the in-flight batch, then use the latest visible indices.
     load.running = true;
+    let retried = false;
     try {
       while (load === iconLoad) {
         const batch = load.indices.filter((index) => !Object.hasOwn(icons.value, index))
           .slice(0, ROW_ICON_BATCH_SIZE);
         if (!batch.length) return;
-        const result = new Map(await launcherHost.rowIcons({ revision, indices: batch }));
+        let result;
+        try {
+          result = new Map(await launcherHost.rowIcons({ revision, indices: batch }));
+          retried = false;
+        } catch {
+          if (retried || load !== iconLoad || requestId !== appliedRequestId) return;
+          retried = true;
+          await new Promise(resolve => setTimeout(resolve, 150));
+          if (requestId !== appliedRequestId) return;
+          continue;
+        }
         if (load !== iconLoad) return;
         for (const index of batch) icons.value[index] = result.get(index) ?? null;
       }
-    } catch {
-      // A later visibility change or search can retry the batch.
     } finally {
       load.running = false;
     }

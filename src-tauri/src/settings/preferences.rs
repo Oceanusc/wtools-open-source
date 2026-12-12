@@ -21,6 +21,12 @@ fn ranking_revision_ignores_unrelated_writes() {
     assert_eq!(prefs.ranking_revision, 1);
     prefs.update_in(&dir, |p| p.command_overrides.clear()).unwrap();
     assert_eq!(prefs.ranking_revision, 1);
+    prefs.update_in(&dir, |p| { p.command_hotkeys.insert("notes".into(), "F2".into()); }).unwrap();
+    prefs.update_in(&dir, |p| { p.selection_shortcuts.insert("notes".into()); }).unwrap();
+    assert_eq!(prefs.ranking_revision, 3);
+    let snapshot = prefs.ranking_snapshot();
+    assert_eq!(snapshot.command_hotkeys["notes"], "F2");
+    assert!(snapshot.selection_shortcuts.contains("notes"));
     fs::remove_file(dir.join(STATE_FILE)).unwrap();
     fs::remove_dir(dir).unwrap();
 }
@@ -54,6 +60,8 @@ impl Preferences {
     pub(crate) fn ranking_snapshot(&self) -> Self {
         Self {
             pins: self.pins.clone(),
+            command_hotkeys: self.command_hotkeys.clone(),
+            selection_shortcuts: self.selection_shortcuts.clone(),
             recent: self.recent.clone(),
             panel_pins: self.panel_pins.clone(),
             recommendation_pins: self.recommendation_pins.clone(),
@@ -118,7 +126,8 @@ impl Preferences {
         platform::atomic_write(&dir.join(STATE_FILE), &bytes).map_err(|error| error.to_string())?;
         let changed = self.recent != next.recent || self.pins != next.pins
             || self.panel_pins != next.panel_pins || self.recommendation_pins != next.recommendation_pins
-            || self.command_overrides != next.command_overrides;
+            || self.command_overrides != next.command_overrides
+            || self.command_hotkeys != next.command_hotkeys || self.selection_shortcuts != next.selection_shortcuts;
         next.ranking_revision = self.ranking_revision.wrapping_add(u64::from(changed));
         *self = next;
         Ok(())

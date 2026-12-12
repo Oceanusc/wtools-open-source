@@ -130,12 +130,22 @@ impl Record {
     }
 
     // Cache only the classification, never a second copy of clipboard text.
-    pub(crate) fn ascii_case_only(&self) -> bool {
+    pub(crate) fn ascii_case_only(&self, cancelled: &AtomicBool) -> bool {
         let Stored::Text(text) = &self.payload else { return false };
-        *self.ascii_case_only.get_or_init(|| {
-            text.is_ascii() || text.chars().all(|c| c.is_ascii()
-                || ('一'..='鿿').contains(&c) || c.to_lowercase().eq([c]))
-        })
+        if let Some(value) = self.ascii_case_only.get() { return *value; }
+        let mut remaining = text.as_ref();
+        let mut simple = true;
+        while !remaining.is_empty() {
+            if cancelled.load(Ordering::Relaxed) { return false; }
+            let (block, rest) = remaining.split_at(remaining.floor_char_boundary(8192));
+            if !block.is_ascii() && !block.chars().all(|c| c.is_ascii()
+                || ('一'..='鿿').contains(&c) || c.to_lowercase().eq([c])) {
+                simple = false;
+                break;
+            }
+            remaining = rest;
+        }
+        *self.ascii_case_only.get_or_init(|| simple)
     }
 
     pub(crate) fn text_len(&self) -> Option<usize> {
