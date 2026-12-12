@@ -39,11 +39,11 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
-    pub(super) fn from_records(records: Vec<Record>) -> Self {
+    pub(super) fn from_records(records: Vec<Record>) -> Result<Self, String> {
         let mut transfer = Self::default();
         let mut seen = HashSet::new();
         for record in records {
-            match record.payload {
+            match record.payload.load()? {
                 Payload::Text(text) => transfer.text.push(text),
                 Payload::Files(paths) => transfer.files.extend(
                     paths.iter().filter(|path| seen.insert((*path).clone())).cloned(),
@@ -51,7 +51,7 @@ impl Transfer {
                 Payload::Image(image) => transfer.images.push(image),
             }
         }
-        transfer
+        Ok(transfer)
     }
 
     pub(super) fn write(&self) -> Result<(), String> {

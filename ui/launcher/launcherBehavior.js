@@ -17,6 +17,12 @@ export function createLauncherBehavior({ getSettings, getView, clearQuery, retur
 
   return {
     cancelTimers,
+    async onStartup(isVisible) {
+      // Starting in the tray never generates a blur event. A focus event
+      // during the visibility check always takes precedence over the reply.
+      if (!getSettings().mainWindowSleep || hiddenSession !== 0) return;
+      if (!await isVisible() && hiddenSession === 0) this.onHidden();
+    },
     onHidden() {
       if (hiddenAt !== null) return;
       hiddenAt = Date.now();

@@ -2,7 +2,7 @@ use crate::{platform::shell, clipboard::history, platform, settings::preferences
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nanoexpr::{ErrorKind, Evaluator, Functions, Math, PercentSign};
 use pinyin::ToPinyin;
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{cmp::Reverse, collections::{BinaryHeap, HashMap, HashSet}, path::Path, sync::Arc};
 
 pub const DEFAULT_TOOLS: &str = include_str!("../../../resources/tools.example.json");
 mod discovery;
@@ -111,7 +111,7 @@ pub fn shorten(s: &str, limit: usize) -> String {
     value
 }
 
-fn key(s: &str) -> String {
+pub(crate) fn key(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
@@ -122,6 +122,23 @@ fn key(s: &str) -> String {
 struct Phonetics {
     full: String,
     initials: String,
+}
+
+pub(crate) struct IndexedKeyword {
+    literal: String,
+    phonetics: Phonetics,
+}
+
+impl IndexedKeyword {
+    pub(crate) fn new(term: &str) -> Self {
+        Self { literal: key(term), phonetics: phonetics(term) }
+    }
+
+    pub(crate) fn matches(&self, normalized: &str) -> bool {
+        !normalized.is_empty() && normalized.len() <= 256
+            && (self.literal.contains(normalized) || self.phonetics.full.contains(normalized)
+                || self.phonetics.initials.starts_with(normalized))
+    }
 }
 
 pub(crate) fn keyword_matches(term: &str, query: &str) -> bool {
@@ -160,12 +177,18 @@ fn phonetics(s: &str) -> Phonetics {
     Phonetics { full, initials }
 }
 
+// A missing byte rules out a substring. Collisions only cause a normal score check.
+fn byte_mask(text: &str) -> u64 {
+    text.bytes().fold(0, |mask, byte| mask | (1u64 << (byte & 63)))
+}
+
 #[derive(PartialEq, Eq)]
 pub struct Entry {
     name: String,
     target: String,
     kind: &'static str,
     lookup: String,
+    search_mask: u64,
     phonetics: Phonetics,
     aliases: Vec<String>,
     app_identity: Option<String>,
@@ -177,14 +200,23 @@ pub struct Entry {
 impl Entry {
     fn new(name: String, target: String, kind: &'static str, aliases: Vec<String>) -> Self {
         let lookup = key(&name);
-        let phonetics = phonetics(&name);
+        let mut phonetics = phonetics(&name);
+        // The literal lookup is always tried first. Avoid storing/scanning it twice.
+        if phonetics.full == lookup {
+            phonetics.full = String::new();
+        }
+        let aliases: Vec<_> = aliases.iter().map(|s| key(s)).collect();
+        let search_mask = byte_mask(&lookup) | byte_mask(&phonetics.full)
+            | byte_mask(&phonetics.initials)
+            | aliases.iter().fold(0, |mask, alias| mask | byte_mask(alias));
         Self {
             name,
             target,
             kind,
             lookup,
             phonetics,
-            aliases: aliases.iter().map(|s| key(s)).collect(),
+            aliases,
+            search_mask,
             app_identity: None,
             system_launch: None,
             category: None,
@@ -347,6 +379,17 @@ pub fn search(
     input: &str,
     payload: Option<&Payload>,
 ) -> Vec<ResultRow> {
+    search_with_apps(entries, prefs, input, payload, true, &std::sync::atomic::AtomicBool::new(false))
+}
+
+pub(super) fn search_with_apps(
+    entries: &[Entry],
+    prefs: &Preferences,
+    input: &str,
+    payload: Option<&Payload>,
+    include_apps: bool,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Vec<ResultRow> {
     match payload {
         Some(Payload::Text(s)) => return text_rows(s, true),
         Some(Payload::Image(i)) => {
@@ -411,50 +454,142 @@ pub fn search(
     if !q.is_empty() {
         rows.extend(system_commands(prefs, Some(&q)));
     }
-    let mut hits: Vec<_> = entries
+    // Keep the first position even when an imported configuration contains duplicates.
+    fn ranks(items: &[String]) -> HashMap<&str, usize> {
+        items.iter().enumerate().rev().map(|(i, s)| (s.as_str(), i)).collect()
+    }
+    let mut rankings = None;
+    let query_mask = byte_mask(&q);
+    let overrides = &prefs.command_overrides;
+    let hits: Vec<_> = entries
         .iter()
-        .filter_map(|e| {
-            if !e.available || !prefs.command_enabled(&e.target) {
+        .enumerate()
+        .take_while(|(index, _)| index % 128 != 0 || !cancelled.load(std::sync::atomic::Ordering::Relaxed))
+        .filter_map(|(index, e)| {
+            if (!include_apps && e.kind == "app") || !e.available {
                 return None;
             }
-            let score = e.score(&q).or_else(|| prefs.alias_matches(&e.target, &q).then_some(2))?;
-            let pinned = prefs.pins.iter().position(|t| t == &e.target);
-            let recent = prefs.recent.iter().position(|t| t == &e.target);
-            let panel_pinned = prefs.panel_pins.contains(&e.target);
+            let options = if overrides.is_empty() { None } else { overrides.get(&e.target) };
+            if options.is_some_and(|o| !o.enabled) {
+                return None;
+            }
+            let literal = if e.search_mask & query_mask == query_mask { e.score(&q) } else { None };
+            let score = literal.or_else(|| {
+                options?.aliases.iter().any(|a| keyword_matches(a, &q)).then_some(2)
+            })?;
+            let (pins, recents, panel) = rankings.get_or_insert_with(|| (
+                ranks(&prefs.pins), ranks(&prefs.recent),
+                prefs.panel_pins.iter().map(String::as_str).collect::<HashSet<_>>(),
+            ));
+            let pinned = pins.get(e.target.as_str()).copied();
+            let recent = recents.get(e.target.as_str()).copied();
+            let panel_pinned = panel.contains(e.target.as_str());
+            let saved = pinned.is_some() || recent.is_some() || panel_pinned;
+            if q.is_empty() && !saved && e.kind == "system-setting" {
+                return None;
+            }
             let name_len = if q.is_empty() { 0 } else { e.name.chars().count() };
-            Some((
+            Some(Reverse((
                 score,
                 pinned.unwrap_or(usize::MAX),
                 name_len,
                 recent.unwrap_or(usize::MAX),
                 !panel_pinned,
-                e,
-            ))
+                &e.name, &e.target, index,
+            )))
         })
         .collect();
-    hits.sort_unstable_by(|a, b| {
-        (a.0, a.1, a.2, a.3, a.4, &a.5.name, &a.5.target)
-            .cmp(&(b.0, b.1, b.2, b.3, b.4, &b.5.name, &b.5.target))
-    });
+    // Heapify once, then pop only enough unique results. Empty queries rank all
+    // saved entries first (same score and name length), including those beyond 80.
+    if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return Vec::new(); }
+    let mut hits = BinaryHeap::from(hits);
     let mut remaining = 80usize;
     let mut shown_apps = HashSet::new();
-    rows.extend(hits.into_iter().filter_map(|(_, pin, _, recent, not_panel_pinned, entry)| {
+    while let Some(Reverse((_, pin, _, recent, not_panel_pinned, _, _, index))) = hits.pop() {
+        let entry = &entries[index];
         let saved = pin != usize::MAX || recent != usize::MAX || !not_panel_pinned;
-        if q.is_empty() && !saved && entry.kind == "system-setting" {
-            return None;
+        if remaining == 0 && !(q.is_empty() && saved) {
+            break;
         }
         if entry.app_identity.as_ref().is_some_and(|id| !shown_apps.insert(id))
             && (entry.kind == "app" || !saved)
         {
-            return None;
-        }
-        if remaining == 0 && !(q.is_empty() && saved) {
-            return None;
+            continue;
         }
         remaining = remaining.saturating_sub(1);
-        Some(entry.row())
-    }));
+        rows.push(entry.row());
+    }
     rows
+}
+
+#[test]
+fn search_keeps_pinyin_initials_aliases_and_overrides() {
+    let mut prefs = Preferences::default();
+    let entries = [
+        Entry::new("记事本".into(), "notes".into(), "app", vec![]),
+        Entry::new("Example App".into(), "example".into(), "app", vec!["工具箱".into()]),
+    ];
+    prefs.command_overrides.insert("notes".into(), crate::launcher::command_manager::Override {
+        enabled: true, aliases: vec!["memo".into()],
+    });
+    for q in ["jsb", "jishiben", "memo", "ea", "exampleapp", "具箱", "事本"] {
+        assert!(search(&entries, &prefs, q, None).iter().any(|row| row.kind == "app"), "{q}");
+    }
+    prefs.command_overrides.get_mut("notes").unwrap().enabled = false;
+    assert!(!search(&entries, &prefs, "memo", None).iter().any(|row| row.kind == "app"));
+}
+
+#[test]
+fn search_keeps_saved_overflow_and_fills_after_deduplication() {
+    let mut prefs = Preferences::default();
+    let mut entries: Vec<_> = (0..170)
+        .map(|i| Entry::new("example".into(), format!("app{i:03}"), "app", vec![]))
+        .collect();
+    prefs.pins = entries.iter().take(85).rev().map(|e| e.target.clone()).collect();
+    prefs.panel_pins.push("app169".into());
+    let rows = search(&entries, &prefs, "", None);
+    assert_eq!(rows.len(), 86);
+    assert_eq!(rows[0].key.as_deref(), Some("app084"));
+    assert_eq!(rows[85].key.as_deref(), Some("app169"));
+    for entry in &mut entries[..85] {
+        entry.app_identity = Some("shared".into());
+    }
+    let rows = search(&entries, &prefs, "example", None);
+    assert_eq!(rows.iter().filter(|row| row.kind == "app").count(), 80);
+}
+
+#[test]
+#[ignore = "manual release benchmark"]
+fn benchmark_catalog_search() {
+    let mut prefs = Preferences::default();
+    let entries: Vec<_> = (0..10_000)
+        .map(|i| Entry::new(format!("Example {i}"), format!("app{i}"), "app", vec![]))
+        .collect();
+    prefs.pins = (0..64).map(|i| format!("app{}", i * 113)).collect();
+    prefs.recent = (0..24).map(|i| format!("app{}", i * 79)).collect();
+    for query in ["", "exa", "9876", "missing"] {
+        let mut samples = Vec::new();
+        for _ in 0..101 {
+            let start = std::time::Instant::now();
+            std::hint::black_box(search(&entries, &prefs, query, None));
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("query={query:?} median={}us p95={}us", samples[50], samples[95]);
+    }
+}
+
+#[test]
+fn excluded_apps_do_not_consume_search_slots() {
+    let prefs = Preferences::default();
+    let mut entries: Vec<_> = (0..81)
+        .map(|i| Entry::new("needle".into(), format!("app{i}"), "app", vec![]))
+        .collect();
+    entries.push(Entry::new("needle setting".into(), "setting".into(), "system-setting", vec![]));
+    let rows = search_with_apps(&entries, &prefs, "needle", None, false, &std::sync::atomic::AtomicBool::new(false));
+    assert!(rows.iter().any(|row| row.title == "needle setting"));
+    assert!(!rows.iter().any(|row| row.kind == "app"));
+    assert_eq!(search(&entries, &prefs, "needle", None).iter().filter(|row| row.kind == "app").count(), 80);
 }
 
 pub fn window_directory_rows(query: &str, window: &platform::WindowInfo) -> Vec<ResultRow> {

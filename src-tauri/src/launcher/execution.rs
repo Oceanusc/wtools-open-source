@@ -301,8 +301,10 @@ pub(crate) async fn execute_row(row: ResultRow, app: AppHandle) -> Result<Outcom
             {
                 return Err("这条剪贴板记录已更新或清理，请重新选择".into());
             }
+            let payload = tauri::async_runtime::spawn_blocking(move || record.payload.load())
+                .await.map_err(|error| error.to_string())??;
             let mut session = state.lock().unwrap();
-            session.clipboard.set(record.payload);
+            session.clipboard.set(payload);
             response.history = true;
         }
         Action::Plugin(invocation) => {

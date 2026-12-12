@@ -1,7 +1,11 @@
 use crate::{platform::shell, search::everything, platform};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io::Read, path::Path, sync::Mutex};
+use std::{
+    fs::File, io::Read, os::windows::io::AsRawHandle, path::Path,
+    sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex},
+    time::Duration,
+};
 use tauri::{AppHandle, Manager, WebviewWindowBuilder};
 
 const LABEL: &str = "local-search";
@@ -150,9 +154,58 @@ fn read_preview(path: &str) -> Result<Preview, String> {
     })
 }
 
+// Use dedicated threads so cancellation never targets a reused runtime worker.
+// Keep a hard bound even for drivers that ignore cancellation.
+struct PreviewSlot;
+static READERS: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for PreviewSlot {
+    fn drop(&mut self) {
+        READERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn timed_preview(
+    timeout: Duration,
+    read: impl FnOnce() -> Result<Preview, String> + Send + 'static,
+) -> Result<Preview, String> {
+    READERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
+        .map_err(|_| "文件预览繁忙，请稍后重试。")?;
+    let slot = PreviewSlot;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker = std::thread::Builder::new().name("file-preview".into()).spawn(move || {
+        let _slot = slot;
+        let _ = tx.send(read());
+    }).map_err(|error| error.to_string())?;
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("文件预览任务已中断".into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            // The join handle owns a valid thread handle until dropped.
+            unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(worker.as_raw_handle()); }
+            Err("文件预览超时，请稍后重试。".into())
+        }
+    }
+}
+
+#[test]
+fn preview_timeout_allows_followup_reads() {
+    let (release, wait) = mpsc::channel::<()>();
+    let result = timed_preview(Duration::from_millis(20), move || {
+        let _ = wait.recv();
+        Ok(Preview::Unavailable)
+    });
+    assert!(matches!(result, Err(message) if message.contains("超时")));
+    let result = timed_preview(Duration::from_secs(2), || Ok(Preview::Unavailable));
+    drop(release);
+    assert!(matches!(result, Ok(Preview::Unavailable)));
+}
+
 #[tauri::command]
 pub(crate) async fn local_search_preview(path: String) -> Result<Preview, String> {
-    tauri::async_runtime::spawn_blocking(move || read_preview(&path))
+    tauri::async_runtime::spawn_blocking(move || {
+        timed_preview(Duration::from_secs(7), move || read_preview(&path))
+    })
         .await
         .map_err(|error| error.to_string())?
 }

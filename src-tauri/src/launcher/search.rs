@@ -8,19 +8,44 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    sync::{LazyLock, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, LazyLock, Mutex},
     time::Instant,
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 #[derive(Default)]
 pub(crate) struct SearchState {
+    latest: Option<(String, u64, Arc<AtomicBool>)>,
+    ranking: Option<Arc<Preferences>>,
     rows: Vec<ResultRow>,
     revision: u32,
     pub(crate) main_push: MainPushState,
 }
 
 impl SearchState {
+    fn begin(&mut self, page: String, request: u64) -> Result<Arc<AtomicBool>, String> {
+        if let Some((owner, latest, cancelled)) = &self.latest {
+            if owner == &page && request <= *latest {
+                return Err("搜索已更新".into());
+            }
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        self.latest = Some((page, request, Arc::clone(&flag)));
+        Ok(flag)
+    }
+
+    fn ranking(&mut self, prefs: &Preferences) -> Arc<Preferences> {
+        if let Some(snapshot) = &self.ranking {
+            if snapshot.ranking_revision == prefs.ranking_revision {
+                return Arc::clone(snapshot);
+            }
+        }
+        let snapshot = Arc::new(prefs.ranking_snapshot());
+        self.ranking = Some(Arc::clone(&snapshot));
+        snapshot
+    }
+
     pub(crate) fn revision(&self) -> u32 {
         self.revision
     }
@@ -38,7 +63,9 @@ impl SearchState {
     }
 
     pub(crate) fn release_memory(&mut self) {
+        if let Some((_, _, cancelled)) = &self.latest { cancelled.store(true, Ordering::Relaxed); }
         self.rows = Vec::new();
+        self.ranking = None;
         self.main_push = MainPushState::default();
         self.revision = self.revision.wrapping_add(1);
     }
@@ -58,6 +85,33 @@ impl SearchState {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn requests_cancel_older_work_even_if_invocations_arrive_out_of_order() {
+        let mut state = SearchState::default();
+        let old = state.begin("page".into(), 1).unwrap();
+        let latest = state.begin("page".into(), 3).unwrap();
+        assert!(old.load(Ordering::Relaxed));
+        assert!(state.begin("page".into(), 2).is_err());
+        assert!(!latest.load(Ordering::Relaxed));
+        state.release_memory();
+        assert!(latest.load(Ordering::Relaxed));
+        assert!(state.begin("new".into(), 1).is_ok());
+    }
+
+    #[test]
+    fn ranking_tracks_saved_preferences() {
+        let mut state = SearchState::default();
+        let mut prefs = Preferences::default();
+        let first = state.ranking(&prefs);
+        assert!(Arc::ptr_eq(&first, &state.ranking(&prefs)));
+        prefs.pins.push("notes".into());
+        prefs.ranking_revision += 1;
+        assert_eq!(state.ranking(&prefs).pins, ["notes"]);
+        assert!(first.pins.is_empty());
+        state.release_memory();
+        assert!(state.ranking.is_none());
+    }
 
     #[test]
     fn sleep_releases_row_storage_and_invalidates_existing_references() {
@@ -96,7 +150,8 @@ struct UiRow {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HistoryPreview {
+pub(crate) struct HistoryPreview {
+    deferred: bool,
     id: String,
     created_at: u64,
     favorite: bool,
@@ -110,24 +165,30 @@ struct HistoryPreview {
 }
 
 impl HistoryPreview {
-    fn from_record(record: &history::Record) -> Self {
+    fn from_record(record: &history::Record, full: bool) -> Self {
+        let deferred = !full && match &record.payload {
+            history::Stored::Text(_) => record.text_len().unwrap_or_default() > 150,
+            history::Stored::Files(paths) => paths.len() > 4,
+            history::Stored::Image(_) => true,
+        };
         let (size, text, files, image) = match &record.payload {
-            Payload::Text(text) => (
-                format!("{} 字符", text.chars().count()),
-                Some(catalog::shorten(text, 4000)), None, None,
+            history::Stored::Text(text) => (
+                format!("{} 字符", record.text_len().unwrap_or_default()),
+                Some(catalog::shorten(text, if full { 4000 } else { 150 })), None, None,
             ),
-            Payload::Files(paths) => (
+            history::Stored::Files(paths) => (
                 format!("{} 个项目", paths.len()), None,
-                Some(paths.iter().take(100).map(|path| {
+                Some(paths.iter().take(if full { 100 } else { 4 }).map(|path| {
                     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
                 }).collect()), None,
             ),
-            Payload::Image(image) => (
+            history::Stored::Image(image) => (
                 format!("{} × {}", image.width, image.height), None, None,
-                record.thumbnail().map(str::to_owned),
+                if full { record.thumbnail().map(str::to_owned) } else { None },
             ),
         };
         Self {
+            deferred,
             id: record.id.clone(),
             created_at: record.created_at_ms(),
             favorite: record.favorite,
@@ -139,15 +200,49 @@ impl HistoryPreview {
     }
 }
 
+#[test]
+fn summaries_defer_long_unicode_and_file_lists() {
+    let record = history::Record::new("a".into(), Payload::Text("中".repeat(5000).into()), false);
+    let short = HistoryPreview::from_record(&record, false);
+    assert!(short.deferred);
+    assert_eq!(short.text.unwrap().chars().count(), 151);
+    let full = HistoryPreview::from_record(&record, true);
+    assert!(!full.deferred);
+    assert_eq!(full.text.unwrap().chars().count(), 4001);
+    let paths = (0..6).map(|i| std::path::PathBuf::from(i.to_string())).collect::<Vec<_>>();
+    let record = history::Record::new("b".into(), Payload::Files(paths.into()), false);
+    assert_eq!(HistoryPreview::from_record(&record, false).files.unwrap().len(), 4);
+    assert_eq!(HistoryPreview::from_record(&record, true).files.unwrap().len(), 6);
+}
+
+#[tauri::command]
+pub(crate) async fn history_preview(
+    app: AppHandle, revision: u32, indices: Vec<usize>,
+) -> Result<Vec<HistoryPreview>, String> {
+    if indices.len() > 8 { return Err("预览请求过多".into()); }
+    let mut records = Vec::with_capacity(indices.len());
+    {
+        let state = app.state::<Mutex<Session>>();
+        let session = state.lock().unwrap();
+        for index in indices {
+            let Action::History(record) = &session.search.row(revision, index)?.action else {
+                return Err("请选择剪贴板记录".into());
+            };
+            records.push(record.clone());
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        records.iter().map(|record| HistoryPreview::from_record(record, true)).collect()
+    }).await.map_err(|e| e.to_string())
+}
+
 impl UiRow {
-    fn from_result(row: &ResultRow, prefs: &Preferences) -> Self {
+    fn from_result(row: &ResultRow, prefs: &Preferences, history: Option<HistoryPreview>) -> Self {
         let key = row.key.as_ref();
         let recommendation_key = row.recommendation_key.as_ref();
         let shortcut_key = row.shortcut_key();
-        let history = match &row.action {
-            Action::History(record) => Some(HistoryPreview::from_record(record)),
-            _ => None,
-        };
+        let pin_order = key.and_then(|key| prefs.pins.iter().position(|item| item == key));
+
         Self {
             kind: row.kind,
             title: catalog::shorten(&row.title, 180),
@@ -155,8 +250,8 @@ impl UiRow {
             icon: row.icon.clone(),
             history,
             pinnable: key.is_some() && recommendation_key.is_none(),
-            pinned: key.is_some_and(|key| prefs.pins.contains(key)),
-            pin_order: key.and_then(|key| prefs.pins.iter().position(|item| item == key)),
+            pinned: pin_order.is_some(),
+            pin_order,
             recent_order: key.and_then(|key| prefs.recent.iter().position(|item| item == key)),
             window_match: row.window_match,
             recommendation: recommendation_key.is_some(),
@@ -185,38 +280,185 @@ pub(crate) struct SearchResponse {
     hotkey: String,
 }
 
+// Overlap UTF-8 blocks so a match may span two blocks.
+fn history_text_matches(record: &history::Record, lower_query: &str) -> bool {
+    let history::Stored::Text(text) = &record.payload else { return false };
+    const BLOCK: usize = 8192;
+    if lower_query.is_empty() {
+        return true;
+    }
+    // Basic Han characters have no case mappings. Avoid allocating a lowercase
+    // copy even when the surrounding text contains mixed-case Latin or Greek.
+    if lower_query.chars().all(|ch| ('一'..='鿿').contains(&ch)) {
+        return text.contains(lower_query);
+    }
+    if text.len() < BLOCK || lower_query.len() > 256 || !record.ascii_case_only() {
+        return text.to_lowercase().contains(lower_query);
+    }
+    let mut buffer = String::with_capacity(BLOCK);
+    let mut remaining = text.as_ref();
+    loop {
+        let end = remaining.floor_char_boundary(BLOCK);
+        buffer.clear();
+        buffer.push_str(&remaining[..end]);
+        buffer.make_ascii_lowercase();
+        if buffer.contains(lower_query) { return true; }
+        if end == remaining.len() { return false; }
+        let start = remaining.floor_char_boundary(end - lower_query.len() + 1);
+        remaining = &remaining[start..];
+    }
+}
+
+#[test]
+#[ignore = "manual release benchmark"]
+fn benchmark_history_search() {
+    let text = "中文记录 ABC ".repeat(60_000);
+    for query in ["未匹配", "记录 xyz", "missing"] {
+        benchmark_history_query(&text, query);
+    }
+}
+
+#[cfg(test)]
+fn benchmark_history_query(text: &str, query: &str) {
+    let record = history::Record::new("bench".into(), Payload::Text(text.into()), false);
+    for direct in [false, true] {
+        let mut samples = Vec::new();
+        for _ in 0..101 {
+            let start = Instant::now();
+            let input = std::hint::black_box(text);
+            let found = if direct { history_text_matches(std::hint::black_box(&record), query) }
+                else { input.to_lowercase().contains(query) };
+            assert!(!found);
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("history {query:?} bytes={} direct={direct} median={}us p95={}us", text.len(), samples[50], samples[95]);
+    }
+}
+
+#[test]
+fn history_matches_across_blocks_and_preserves_unicode() {
+    for text in [
+        "X".repeat(8190) + "AbCd",
+        "ΟΣ 中文 İ".repeat(2000),
+        "X".repeat(8191) + "中AbCd文",
+        "文".repeat(2730) + "A😀BcD结束",
+        "X".repeat(8190) + "ǅKΣ",
+    ] {
+        let record = history::Record::new("test".into(), Payload::Text(text.as_str().into()), false);
+        for query in ["abcd", "cd", "ος", "中文", "未匹配", "中文 i", "中abcd文", "a😀bcd", "ǆkς", "i\u{307}", "missing", ""] {
+            assert_eq!(history_text_matches(&record, query), text.to_lowercase().contains(query));
+        }
+    }
+}
+
+fn same_input(left: Option<&Payload>, right: Option<&Payload>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(Payload::Text(a)), Some(Payload::Text(b))) => Arc::ptr_eq(a, b),
+        (Some(Payload::Image(a)), Some(Payload::Image(b))) => Arc::ptr_eq(a, b),
+        (Some(Payload::Files(a)), Some(Payload::Files(b))) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+#[test]
+fn clipboard_snapshot_detects_replacement_and_clear() {
+    let initial = Payload::Text("example".into());
+    let snapshot = initial.clone();
+    let replacement = Payload::Text("changed".into());
+    assert!(same_input(Some(&initial), Some(&snapshot)));
+    assert!(!same_input(Some(&snapshot), Some(&replacement)));
+    assert!(!same_input(Some(&snapshot), None));
+    assert!(!same_input(None, Some(&replacement)));
+    assert!(same_input(None, None));
+}
+
+fn rank_rows(
+    query: &str, entries: &[catalog::Entry], prefs: &Preferences, include_apps: bool,
+    context: Option<&Payload>, window: Option<&crate::platform::WindowInfo>, plugins: &plugins::Registry,
+    cancelled: &AtomicBool,
+) -> Vec<ResultRow> {
+    let ranked = catalog::search_with_apps(entries, prefs, query, context, include_apps, cancelled);
+    if cancelled.load(Ordering::Relaxed) { return Vec::new(); }
+    let plugin_rows = plugins.rows_until_cancelled(query, context, prefs, &prefs.recommendation_pins, cancelled);
+    if cancelled.load(Ordering::Relaxed) { return Vec::new(); }
+    // Regex pattern matches should not jump ahead of name/pinyin-matched apps when typing text.
+    let (mut results, deferred_regex): (Vec<_>, Vec<_>) =
+        if context.is_none() && !query.trim().is_empty() {
+            plugin_rows.into_iter().partition(|row| {
+                !matches!(&row.action, Action::Plugin(plugin) if plugin.is_regex_match())
+            })
+        } else {
+            (plugin_rows, Vec::new())
+        };
+    results.extend(ranked);
+    results.extend(deferred_regex);
+    if !include_apps {
+        results.retain(|row| row.kind != "app");
+    }
+    if let Some(window) = window {
+        if context.is_none() {
+            results.extend(catalog::window_directory_rows(query, window));
+        }
+        results.extend(plugins.window_rows(query, window, prefs));
+    }
+    if context.is_none()
+        && !query.trim().is_empty()
+        && !query.trim_start().starts_with('=')
+        && !results
+            .iter()
+            .any(|row| row.recommendation_key.is_none() && !row.window_match)
+    {
+        results.extend(catalog::fallback_rows(prefs));
+    }
+    results
+}
+
 #[tauri::command]
-pub(crate) fn search(
+pub(crate) async fn search(
+    app: AppHandle,
     query: String,
+    page: String,
+    request_id: u64,
     history: bool,
     history_filter: Option<history::Filter>,
-    state: State<'_, Mutex<Session>>,
-    plugins: State<'_, Mutex<plugins::Registry>>,
-    clipboard: State<'_, history::History>,
-) -> SearchResponse {
+) -> Result<SearchResponse, String> {
+    let cancelled = app.state::<Mutex<Session>>().lock().unwrap().search.begin(page, request_id)?;
+    tauri::async_runtime::spawn_blocking(move || search_snapshot(&app, query, history, history_filter, &cancelled))
+        .await.map_err(|error| error.to_string())?
+}
+
+fn search_snapshot(
+    app: &AppHandle, query: String, history: bool, history_filter: Option<history::Filter>,
+    cancelled: &AtomicBool,
+) -> Result<SearchResponse, String> {
+    if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
+    let state = app.state::<Mutex<Session>>();
+    let plugins = app.state::<Mutex<plugins::Registry>>();
+    let clipboard = app.state::<history::History>();
     static TRACE_SEARCH: LazyLock<bool> = LazyLock::new(|| {
         cfg!(debug_assertions)
             && std::env::var_os("WTOOLS_TRACE_SEARCH").is_some_and(|value| value == "1")
     });
     let started = (*TRACE_SEARCH).then(Instant::now);
-    let mut s = state.lock().unwrap();
-    let acquired = started.map(|_| Instant::now());
+
     let query = catalog::shorten(&query, 65_536);
     let records = history.then(|| clipboard.snapshot(history_filter.unwrap_or_default()));
-    let history_count = records.as_ref().map_or_else(|| clipboard.len(), Vec::len);
-    let context = s.clipboard.payload();
-    let rows = if let Some(records) = records {
+    let history_count = records.as_ref().map_or_else(|| clipboard.ready().map_or(0, history::Store::len), Vec::len);
+    let history_rows = records.map(|records| {
         let q = query.trim().to_lowercase();
         records
             .into_iter()
+            .take_while(|_| !cancelled.load(Ordering::Relaxed))
             .filter(|record| {
                 q.is_empty()
                     || match &record.payload {
-                        Payload::Text(text) => text.to_lowercase().contains(&q),
-                        Payload::Files(paths) => paths
+                        history::Stored::Text(_) => history_text_matches(record, &q),
+                        history::Stored::Files(paths) => paths
                             .iter()
                             .any(|path| path.to_string_lossy().to_lowercase().contains(&q)),
-                        Payload::Image(_) => record.payload.label().to_lowercase().contains(&q),
+                        history::Stored::Image(_) => record.payload.label().to_lowercase().contains(&q),
                     }
             })
             .map(|record| {
@@ -227,54 +469,75 @@ pub(crate) fn search(
                     Action::History(record),
                 )
             })
-            .collect()
+            .collect::<Vec<_>>()
+    });
+    // Only summaries cross IPC until a record is visible or expanded.
+    let previews = history_rows.as_ref().map(|rows| rows.iter().take_while(|_| !cancelled.load(Ordering::Relaxed)).map(|row| {
+        let Action::History(record) = &row.action else { unreachable!() };
+        HistoryPreview::from_record(record, false)
+    }).collect::<Vec<_>>());
+    let waiting = started.map(|_| Instant::now());
+    let mut s = state.lock().unwrap();
+    if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
+    let mut lock_wait = waiting.map(|since| since.elapsed());
+    if s.window.low_memory {
+        return Err("启动器已休眠".into());
+    }
+    let rows = if let Some(rows) = history_rows {
+        rows
     } else {
-        let plugins = plugins.lock().unwrap();
-        let plugin_rows = plugins.rows(&query, context, &s.prefs, &s.prefs.recommendation_pins);
-        // Regex pattern matches should not jump ahead of name/pinyin-matched apps when typing text.
-        let (mut results, deferred_regex): (Vec<_>, Vec<_>) =
-            if context.is_none() && !query.trim().is_empty() {
-                plugin_rows.into_iter().partition(|row| {
-                    !matches!(&row.action, Action::Plugin(plugin) if plugin.is_regex_match())
-                })
-            } else {
-                (plugin_rows, Vec::new())
-            };
-        results.extend(catalog::search(
-            s.catalog.entries(),
-            &s.prefs,
-            &query,
-            context,
-        ));
-        results.extend(deferred_regex);
-        if !s.prefs.general.local_app_search {
-            results.retain(|row| row.kind != "app");
-        }
-        if let Some(window) = s.window.foreground() {
-            if context.is_none() {
-                results.extend(catalog::window_directory_rows(&query, window));
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            // Clipboard payloads and foreground windows share immutable storage.
+            // Keep JSON formatting, regex matching and ranking outside both locks.
+            let entries = s.catalog.snapshot();
+            let include_apps = s.prefs.general.local_app_search;
+            let input = s.clipboard.payload().cloned();
+            let window = s.window.foreground_snapshot();
+            let Session { search, prefs, .. } = &mut *s;
+            let prefs = search.ranking(prefs);
+            drop(s);
+            let snapshot = plugins.lock().unwrap().search_snapshot();
+            let ranked = rank_rows(&query, &entries, &prefs, include_apps,
+                input.as_ref(), window.as_deref(), &snapshot, cancelled);
+            let waiting = started.map(|_| Instant::now());
+            s = state.lock().unwrap();
+            if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
+            if s.window.low_memory {
+                return Err("启动器已休眠".into());
             }
-            results.extend(plugins.window_rows(&query, window, &s.prefs));
+            let plugins = plugins.lock().unwrap();
+            if let (Some(total), Some(since)) = (&mut lock_wait, waiting) {
+                *total += since.elapsed();
+            }
+            let same_window = match (&window, s.window.foreground_snapshot()) {
+                (None, None) => true,
+                (Some(old), Some(current)) => Arc::ptr_eq(old, &current),
+                _ => false,
+            };
+            if same_window && same_input(input.as_ref(), s.clipboard.payload())
+                && prefs.ranking_revision == s.prefs.ranking_revision
+                && include_apps == s.prefs.general.local_app_search && plugins.same_plugins(&snapshot)
+                && Arc::ptr_eq(&entries, &s.catalog.snapshot())
+            {
+                break ranked;
+            }
+            // Retry from a fresh snapshot without holding either lock during ranking.
+            if attempts >= 3 {
+                return Err("搜索内容正在变化，请重试".into());
+            }
         }
-        if context.is_none()
-            && !query.trim().is_empty()
-            && !query.trim_start().starts_with('=')
-            && !results
-                .iter()
-                .any(|row| row.recommendation_key.is_none() && !row.window_match)
-        {
-            results.extend(catalog::fallback_rows(&s.prefs));
-        }
-        results
     };
     s.search.replace(rows, (!history).then_some(query));
+    let mut previews = previews.unwrap_or_default().into_iter();
     let response = SearchResponse {
         revision: s.search.revision(),
         rows: s
             .search
             .rows
             .iter()
-            .map(|row| UiRow::from_result(row, &s.prefs))
+            .map(|row| UiRow::from_result(row, &s.prefs, previews.next()))
             .collect(),
         input: if history {
             None
@@ -288,15 +551,16 @@ pub(crate) fn search(
         hotkey: s.hotkey.clone(),
     };
     drop(s);
-    if let (Some(started), Some(acquired)) = (started, acquired) {
+    if let (Some(started), Some(lock_wait)) = (started, lock_wait) {
         eprintln!(
             "launcher_search history={history} rows={} lock_wait_us={} search_us={}",
             response.rows.len(),
-            acquired.duration_since(started).as_micros(),
-            acquired.elapsed().as_micros(),
+            lock_wait.as_micros(),
+            started.elapsed().as_micros(),
         );
     }
-    response
+    crate::app::updates::confirm_startup();
+    Ok(response)
 }
 
 #[tauri::command]
@@ -324,8 +588,10 @@ pub(crate) async fn row_icons(
         return Vec::new();
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Session>>();
         paths
             .into_iter()
+            .take_while(|_| state.lock().unwrap().search.revision() == revision)
             .map(|(index, path)| (index, icons::sources(&path)))
             .collect()
     })

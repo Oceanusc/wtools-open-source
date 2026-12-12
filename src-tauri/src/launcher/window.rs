@@ -2,20 +2,25 @@ use crate::{
     launcher::watch::{refresh_catalog, CatalogRefresh},
     platform, input::wake, app::session::Session,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Default)]
 pub(crate) struct WindowState {
-    foreground: Option<platform::WindowInfo>,
+    foreground: Option<Arc<platform::WindowInfo>>,
     foreground_request: u64,
     paste_target: Option<platform::ForegroundWindow>,
+    pub(super) low_memory: bool,
     pub(crate) positions: wake::Positions,
 }
 
 impl WindowState {
     pub(crate) fn foreground(&self) -> Option<&platform::WindowInfo> {
-        self.foreground.as_ref()
+        self.foreground.as_deref()
+    }
+
+    pub(super) fn foreground_snapshot(&self) -> Option<Arc<platform::WindowInfo>> {
+        self.foreground.clone()
     }
 
     pub(crate) fn paste_target(&self) -> Option<platform::ForegroundWindow> {
@@ -41,11 +46,37 @@ pub(crate) fn show_from_shortcut(app: &AppHandle) {
     show_launcher(app, true);
 }
 
+fn set_memory_target(window: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    let main = window.clone();
+    let _ = window.with_webview(move |view| {
+        // A queued sleep may run after a hotkey has already shown the window.
+        if low && main.is_visible().unwrap_or(true) { return; }
+        // Access the COM objects only on WebView2's UI thread. Older runtimes
+        // still get the ordinary cache cleanup without this optional interface.
+        unsafe {
+            let Ok(core) = view.controller().CoreWebView2() else { return };
+            let Ok(core) = core.cast::<ICoreWebView2_19>() else { return };
+            let target = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            let _ = core.SetMemoryUsageTargetLevel(target);
+        }
+    });
+}
+
 fn show_launcher(app: &AppHandle, from_shortcut: bool) {
     if let Some(window) = app.get_webview_window("main") {
         let must_place = !window.is_visible().unwrap_or(false);
         let recapture = must_place || !window.is_focused().unwrap_or(false);
-        let (directory_request, placement) = if recapture {
+        let (directory_request, placement, resume) = if recapture {
             let target = platform::ForegroundWindow::capture();
             let foreground = target.and_then(platform::ForegroundWindow::info);
             let state = app.state::<Mutex<Session>>();
@@ -80,12 +111,15 @@ fn show_launcher(app: &AppHandle, from_shortcut: bool) {
                         .cloned(),
                 )
                 .map(|(target, info)| (session.window.foreground_request, target, info));
-            session.window.foreground = foreground;
+            session.window.foreground = foreground.map(Arc::new);
             session.search.clear_rows();
-            (directory_request, placement)
+            (directory_request, placement, std::mem::take(&mut session.window.low_memory))
         } else {
-            (None, None)
+            (None, None, false)
         };
+        if resume {
+            set_memory_target(&window, false);
+        }
         if let Some((config, foreground)) = placement {
             wake::place(&window, &config, foreground);
         }
@@ -107,7 +141,7 @@ fn show_launcher(app: &AppHandle, from_shortcut: bool) {
                 if session.window.foreground_request != request {
                     return;
                 }
-                session.window.foreground = Some(info);
+                session.window.foreground = Some(Arc::new(info));
                 drop(session);
                 let _ = window.emit("launcher-window-context", ());
             });
@@ -135,6 +169,14 @@ pub(crate) fn launcher_sleep(window: tauri::WebviewWindow, state: tauri::State<'
     let mut session = state.lock().unwrap();
     if !session.prefs.general.main_window_sleep { return Ok(false); }
     session.search.release_memory();
+    session.window.low_memory = true;
+    drop(session);
+    set_memory_target(&window, true);
+    platform::icons::release_cache();
+    if let Some(store) = window.state::<crate::clipboard::history::History>().ready() {
+        store.release_thumbnails();
+    }
+    crate::plugins::release_patterns();
     Ok(true)
 }
 

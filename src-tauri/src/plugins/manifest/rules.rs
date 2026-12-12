@@ -2,7 +2,7 @@ use super::EnterPayload;
 use crate::{launcher::catalog::Payload, platform::WindowInfo};
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{collections::VecDeque, path::Path, sync::{Arc, Mutex}};
 
 pub(super) fn content_kind(kind: &str) -> bool {
     matches!(kind, "regex" | "over" | "img" | "files")
@@ -49,8 +49,65 @@ pub(super) fn compile_pattern(expr: &str) -> Option<Regex> {
         .ok()
 }
 
+#[test]
+#[ignore = "manual release benchmark"]
+fn benchmark_rule_matching() {
+    let mut samples = Vec::new();
+    for _ in 0..101 {
+        let start = std::time::Instant::now();
+        for i in 0..16 {
+            let expr = format!("/^item{i}-[a-z]+$/i");
+            assert!(pattern(&expr, &format!("ITEM{i}-test")));
+        }
+        samples.push(start.elapsed().as_nanos());
+    }
+    samples.sort_unstable();
+    println!("16 plugin rules median={}ns p95={}ns", samples[50], samples[95]);
+}
+
+// Only expressions are cached. No input text or match results are retained.
+static PATTERNS: Mutex<VecDeque<(String, Arc<Regex>)>> = Mutex::new(VecDeque::new());
+
+pub(crate) fn release_patterns() {
+    let patterns = std::mem::take(&mut *PATTERNS.lock().unwrap());
+    drop(patterns);
+}
+
+fn cached_pattern(expr: &str) -> Option<Arc<Regex>> {
+    const LIMIT: usize = 32;
+    {
+        let mut cache = PATTERNS.lock().unwrap();
+        if let Some(index) = cache.iter().position(|(key, _)| key == expr) {
+            let entry = cache.remove(index)?;
+            let regex = entry.1.clone();
+            cache.push_front(entry);
+            return Some(regex);
+        }
+    }
+    let regex = Arc::new(compile_pattern(expr)?);
+    let mut cache = PATTERNS.lock().unwrap();
+    if let Some((_, existing)) = cache.iter().find(|(key, _)| key == expr) {
+        return Some(existing.clone());
+    }
+    if cache.len() == LIMIT { cache.pop_back(); }
+    cache.push_front((expr.to_owned(), regex.clone()));
+    Some(regex)
+}
+
+#[test]
+fn patterns_preserve_flags_and_match_each_input_independently() {
+    assert!(pattern("/^abc$/i", "ABC"));
+    assert!(!pattern("/^abc$/i", "other"));
+    assert!(!pattern("/^abc$/", "ABC"));
+    assert!(pattern("/^abc$/m", "x\nabc"));
+    assert!(!pattern("[", "abc"));
+    assert!(!pattern(&"a".repeat(1025), "abc"));
+    release_patterns();
+    assert!(pattern("/^abc$/i", "ABC"));
+}
+
 fn pattern(expr: &str, text: &str) -> bool {
-    compile_pattern(expr).is_some_and(|re| re.is_match(text))
+    cached_pattern(expr).is_some_and(|re| re.is_match(text))
 }
 
 pub(super) fn matches_window(rule: &Value, window: &WindowInfo) -> bool {
@@ -108,7 +165,7 @@ pub(super) fn matches_rule(
                 return None;
             }
             if let Some(expression) = rule.get("match").and_then(Value::as_str) {
-                let regex = compile_pattern(expression)?;
+                let regex = cached_pattern(expression)?;
                 if !files.iter().all(|file| {
                     file.file_name().is_some_and(|name| regex.is_match(&name.to_string_lossy()))
                 }) {

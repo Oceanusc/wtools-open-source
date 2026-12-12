@@ -1,7 +1,7 @@
 use crate::{platform, app::session::Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, sync::Mutex};
+use std::{fs, io::Read, path::Path, sync::Mutex};
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
@@ -120,10 +120,11 @@ pub struct Snapshot {
     pub dark_bg_opacity: f32,
     pub primary_color: String,
     pub custom_color: String,
-    pub has_wallpaper: bool,
-    pub wallpaper_data_url: Option<String>,
-    pub has_avatar: bool,
-    pub avatar_data_url: Option<String>,
+    // Omitted means unchanged, explicit null clears the cached image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallpaper_data_url: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_data_url: Option<Option<String>>,
     pub wallpaper_opacity: f32,
     pub wallpaper_blur: u32,
 }
@@ -147,36 +148,60 @@ fn valid_wallpaper_filename(name: &str) -> bool {
             .is_some_and(|ext| ALLOWED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+fn read_image(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_WALLPAPER_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("无法读取图片：{error}"))?;
+    if bytes.len() as u64 > MAX_WALLPAPER_BYTES {
+        return Err("图片不能超过 10 MB".into());
+    }
+    Ok(bytes)
+}
+
+fn image_url(ext: &str, bytes: &[u8]) -> String {
+    let mut url = format!("data:{};base64,", mime_for_extension(ext));
+    STANDARD.encode_string(bytes, &mut url);
+    url
+}
+
 fn load_image_data_url(file_name: Option<&str>) -> Option<String> {
     let name = file_name?;
     if !valid_wallpaper_filename(name) {
         return None;
     }
     let path = platform::config_dir().ok()?.join(name);
-    let bytes = fs::read(&path).ok()?;
+    let bytes = read_image(&path).ok()?;
     let ext = Path::new(name).extension()?.to_str()?;
-    let mime = mime_for_extension(ext);
-    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    Some(image_url(ext, &bytes))
 }
 
 impl Snapshot {
     fn from_config(config: &Config) -> Self {
-        let wallpaper_data_url = load_image_data_url(config.wallpaper_file.as_deref());
-        let avatar_data_url = load_image_data_url(config.avatar_file.as_deref());
         Self {
             window_opacity: config.window_opacity,
             light_bg_opacity: config.light_bg_opacity,
             dark_bg_opacity: config.dark_bg_opacity,
             primary_color: config.primary_color.clone(),
             custom_color: config.custom_color.clone(),
-            has_wallpaper: wallpaper_data_url.is_some(),
-            wallpaper_data_url,
-            has_avatar: avatar_data_url.is_some(),
-            avatar_data_url,
+            wallpaper_data_url: None,
+            avatar_data_url: None,
             wallpaper_opacity: config.wallpaper_opacity,
             wallpaper_blur: config.wallpaper_blur,
         }
     }
+}
+
+#[test]
+fn image_updates_distinguish_unchanged_clear_and_replace() {
+    let mut snapshot = Snapshot::from_config(&Config::default());
+    let json = serde_json::to_value(&snapshot).unwrap();
+    assert!(json.get("wallpaperDataUrl").is_none() && json.get("avatarDataUrl").is_none());
+    snapshot.wallpaper_data_url = Some(None);
+    snapshot.avatar_data_url = Some(Some(image_url("png", b"abc")));
+    let json = serde_json::to_value(snapshot).unwrap();
+    assert_eq!(json.get("wallpaperDataUrl"), Some(&serde_json::Value::Null));
+    assert_eq!(json["avatarDataUrl"], "data:image/png;base64,YWJj");
 }
 
 fn remove_wallpaper_file(name: &str) {
@@ -195,7 +220,12 @@ pub fn launcher_appearance_config(
 ) -> Result<Snapshot, String> {
     let mut session = state.lock().unwrap();
     let Some(update) = config else {
-        return Ok(Snapshot::from_config(&session.prefs.appearance));
+        let current = session.prefs.appearance.clone();
+        drop(session);
+        let mut snapshot = Snapshot::from_config(&current);
+        snapshot.wallpaper_data_url = Some(load_image_data_url(current.wallpaper_file.as_deref()));
+        snapshot.avatar_data_url = Some(load_image_data_url(current.avatar_file.as_deref()));
+        return Ok(snapshot);
     };
     let mut next = session.prefs.appearance.clone();
     if let Some(opacity) = update.window_opacity {
@@ -241,7 +271,14 @@ pub fn launcher_appearance_config(
     if let Some(old_name) = removed_avatar {
         remove_wallpaper_file(&old_name);
     }
-    Ok(Snapshot::from_config(&next))
+    let mut snapshot = Snapshot::from_config(&next);
+    if update.clear_wallpaper == Some(true) {
+        snapshot.wallpaper_data_url = Some(None);
+    }
+    if update.clear_avatar == Some(true) {
+        snapshot.avatar_data_url = Some(None);
+    }
+    Ok(snapshot)
 }
 
 async fn pick_image_into(
@@ -273,11 +310,7 @@ async fn pick_image_into(
         .filter(|value| ALLOWED_EXTENSIONS.contains(&value.as_str()))
         .ok_or("请选择 PNG、JPG、WebP、GIF 或 BMP 格式的图片")?;
 
-    let metadata = fs::metadata(&source_path).map_err(|error| format!("无法读取图片：{error}"))?;
-    if metadata.len() > MAX_WALLPAPER_BYTES {
-        return Err("图片不能超过 10 MB".into());
-    }
-    let bytes = fs::read(&source_path).map_err(|error| format!("无法读取图片：{error}"))?;
+    let bytes = read_image(&source_path)?;
     let dir = platform::config_dir().map_err(|error| error.to_string())?;
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let target_name = format!("{prefix}.{ext}");
@@ -306,7 +339,14 @@ async fn pick_image_into(
     if let Some(old) = old_name.filter(|name| name != &target_name) {
         remove_wallpaper_file(&old);
     }
-    Ok(Some(Snapshot::from_config(&next)))
+    let mut snapshot = Snapshot::from_config(&next);
+    let url = Some(Some(image_url(&ext, &bytes)));
+    if is_avatar {
+        snapshot.avatar_data_url = url;
+    } else {
+        snapshot.wallpaper_data_url = url;
+    }
+    Ok(Some(snapshot))
 }
 
 #[tauri::command]

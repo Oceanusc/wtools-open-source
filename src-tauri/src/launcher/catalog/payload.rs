@@ -74,17 +74,6 @@ impl Payload {
         .map_err(|error| format!("无法写入剪贴板：{error}"))
     }
 
-    pub fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Text(a), Self::Text(b)) => a == b,
-            (Self::Files(a), Self::Files(b)) => a == b,
-            (Self::Image(a), Self::Image(b)) => {
-                a.width == b.width && a.height == b.height && a.bytes == b.bytes
-            }
-            _ => false,
-        }
-    }
-
     pub fn storage_bytes(&self) -> usize {
         match self {
             Self::Text(s) => s.len(),

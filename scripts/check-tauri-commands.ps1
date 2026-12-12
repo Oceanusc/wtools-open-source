@@ -46,8 +46,16 @@ $issues = @(
     $manifest | Where-Object { $_ -cnotin $registered } | ForEach-Object { "${_}: missing from src-tauri/src/main.rs" }
     $registered | Where-Object { $_ -cnotin $permissions } | ForEach-Object { "${_}: missing a capability grant" }
     $permissions | Where-Object { $_ -cnotin $registered } | ForEach-Object { "${_}: capability grants an unregistered command" }
-    foreach ($command in $registered | Where-Object { $_ -ceq 'open_local_search' -or $_ -clike 'local_search_*' }) {
-        $expected = if ($command -ceq 'open_local_search') { 'main' } else { 'local-search' }
+    foreach ($command in $registered) {
+        $expected = if ($command -cin 'open_local_search', 'super_panel_config', 'super_panel_save', 'super_panel_open', 'history_preview') {
+            'main'
+        } elseif ($command -clike 'local_search_*') {
+            'local-search'
+        } elseif ($command -clike 'super_panel_*') {
+            'super-panel'
+        } else {
+            continue
+        }
         $grants = @($capabilities | Where-Object { $command -cin $_.Commands })
         $windows = @($grants.Windows | Sort-Object -Unique -CaseSensitive)
         if ($windows.Count -ne 1 -or $windows[0] -cne $expected) {

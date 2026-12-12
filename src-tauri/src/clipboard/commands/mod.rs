@@ -117,9 +117,7 @@ pub(crate) async fn paste(app: AppHandle) -> Result<(), String> {
         let payload = Payload::read()?;
         if !excluded && !history::excluded() {
             let history = handle.state::<history::History>();
-            if history.record(payload.clone()).unwrap_or(false) {
-                let _ = handle.emit("clipboard-history-changed", ());
-            }
+            history.capture(&handle, payload.clone());
         }
         Ok(payload)
     })
@@ -161,18 +159,24 @@ pub(crate) async fn clear_history(
     let state = app.state::<Mutex<Session>>();
     let mut s = state.lock().unwrap();
     s.clipboard.clear();
+    drop(s);
+    let history = app.state::<history::History>();
+    if let Err(error) = history.cleanup_status() {
+        let _ = app.emit("clipboard-history-changed", ());
+        return Err(error);
+    }
     Ok(true)
 }
 
 #[tauri::command]
 pub(crate) async fn clipboard_retention(app: AppHandle, days: Option<u32>) -> Result<u32, String> {
-    let Some(days) = days else {
-        return Ok(app.state::<history::History>().retention_days());
-    };
     tauri::async_runtime::spawn_blocking(move || {
         let history = app.state::<history::History>();
-        history.set_retention_days(days)?;
-        let _ = app.emit("clipboard-history-changed", ());
+        history.writable()?;
+        if let Some(days) = days {
+            history.set_retention_days(days)?;
+            let _ = app.emit("clipboard-history-changed", ());
+        }
         Ok(history.retention_days())
     })
     .await
@@ -228,18 +232,19 @@ pub(crate) async fn clipboard_item(
                     _ => history.set_favorite(&ids, matches!(operation, ClipboardOperation::Favorite))?,
                 }
                 let _ = app.emit("clipboard-history-changed", ());
-                Ok(())
+                history.cleanup_status()
             }
-            ClipboardOperation::Copy => transfer::Transfer::from_records(records).write(),
+            ClipboardOperation::Copy => transfer::Transfer::from_records(records)?.write(),
             ClipboardOperation::Paste => {
                 let target = paste_target.ok_or("没有可粘贴的原窗口，请使用「复制回剪贴板」")?;
                 let launcher = window.hwnd().map_err(|error| error.to_string())?.0 as usize;
-                target.paste_from(launcher, || transfer::Transfer::from_records(records).write())?;
+                let data = transfer::Transfer::from_records(records)?;
+                target.paste_from(launcher, || data.write())?;
                 let _ = window.hide();
                 Ok(())
             }
             ClipboardOperation::Drag => {
-                let data = transfer::Transfer::from_records(records).prepare_drag()?;
+                let data = transfer::Transfer::from_records(records)?.prepare_drag()?;
                 let launcher = window.hwnd().map_err(|error| error.to_string())?.0 as usize;
                 let (done, result) = std::sync::mpsc::sync_channel(1);
                 window.run_on_main_thread(move || { let _ = done.send(data.start(launcher)); })

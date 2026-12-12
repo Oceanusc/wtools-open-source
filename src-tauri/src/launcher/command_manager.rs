@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const PAGE_SIZE: usize = 30;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct Override {
     pub enabled: bool,
     pub aliases: Vec<String>,

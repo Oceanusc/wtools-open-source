@@ -1,14 +1,17 @@
+// @ts-check
 import { computed, ref } from "vue";
 import { launcherHost } from "../host/launcher";
 
 const CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 const RETRY_DELAY = 60 * 60 * 1000;
 
+/** @param {(message: unknown, error?: boolean) => void} report */
 export function useLauncherUpdates(report) {
-  const updateVersion = ref(null);
+  const updateVersion = ref(/** @type {string | null} */ (null));
   const checkingUpdate = ref(false);
   const installingUpdate = ref(false);
-  const dismissedVersion = ref(null);
+  const updateStatus = ref("");
+  const dismissedVersion = ref(/** @type {string | null} */ (null));
   const updatePrompt = computed(() =>
     updateVersion.value === dismissedVersion.value ? null : updateVersion.value);
   let nextCheck = 0;
@@ -34,10 +37,12 @@ export function useLauncherUpdates(report) {
   async function installUpdate() {
     if (!updateVersion.value || checkingUpdate.value || installingUpdate.value) return;
     installingUpdate.value = true;
+    updateStatus.value = "正在确认更新版本…";
     try {
       await launcherHost.installAppUpdate(updateVersion.value);
     } catch (error) {
       installingUpdate.value = false;
+      updateStatus.value = "";
       report(error, true);
     }
   }
@@ -51,7 +56,7 @@ export function useLauncherUpdates(report) {
   }
 
   return {
-    updateVersion, checkingUpdate, installingUpdate, updatePrompt,
+    updateVersion, checkingUpdate, installingUpdate, updatePrompt, updateStatus,
     checkUpdate, installUpdate, dismissUpdate, openUpdatePage,
   };
 }

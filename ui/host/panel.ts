@@ -18,6 +18,7 @@ interface PanelSnapshot {
 }
 
 export const panelHost = {
+  ready: (): Promise<void> => invoke("super_panel_ready"),
   open: (): Promise<void> => invoke("super_panel_open"),
   close: (): Promise<void> => invoke("super_panel_close"),
   showMain: (): Promise<void> => invoke("super_panel_show_main"),

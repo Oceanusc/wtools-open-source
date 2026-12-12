@@ -20,14 +20,42 @@ export function useColorScheme() {
 
 const noAdaptation = { isSimpleIcon: false, mainColor: null, isDark: false, needsAdaptation: false };
 const cache = new Map();
+let cachedChars = 0;
+export function releaseIconCache() {
+  cache.clear();
+  cachedChars = 0;
+}
 
 // WebView2 supplies the pixels in place of Electron nativeImage.
 export async function analyzeImage(src) {
   if (!src || /^https:/.test(src)) return noAdaptation;
-  if (cache.has(src)) return cache.get(src);
+  const hit = cache.get(src);
+  if (hit) {
+    cache.delete(src);
+    cache.set(src, hit);
+    return hit;
+  }
+  const work = decodeIcon(src).catch(() => {
+    if (cache.get(src) === work) {
+      cache.delete(src);
+      cachedChars -= src.length;
+    }
+    return noAdaptation;
+  });
+  cache.set(src, work);
+  cachedChars += src.length;
+  while (cache.size > 256 || cachedChars > 4 * 1024 * 1024) {
+    const oldest = cache.keys().next().value;
+    cache.delete(oldest);
+    cachedChars -= oldest.length;
+  }
+  return work;
+}
+
+async function decodeIcon(src) {
   const image = new Image();
   image.src = src;
-  try { await image.decode(); } catch { return noAdaptation; }
+  await image.decode();
   const canvas = document.createElement("canvas");
   canvas.width = Math.min(40, image.naturalWidth);
   canvas.height = Math.min(40, image.naturalHeight);
@@ -66,7 +94,5 @@ export async function analyzeImage(src) {
       };
     }
   }
-  if (cache.size >= 256) cache.clear();
-  cache.set(src, result);
   return result;
 }

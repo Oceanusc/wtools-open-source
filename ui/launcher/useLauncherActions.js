@@ -2,7 +2,7 @@ import { invoke } from "../host/index.js";
 import { launcherHost } from "../host/launcher";
 
 export function useLauncherActions({
-  search, navigation, isGrid, isSettings, perform, report, resetSearch, switchView, activateSearch, toggleMenu,
+  search, navigation, isGrid, isSettings, perform, report, resetSearch, switchView, activateSearch, toggleMenu, onHidden,
 }) {
   const { rows, model, mainPushGroups, refresh, withCurrentResults, isMainPushRevision } = search;
   const { activeGridEntry, activeIndex } = navigation;
@@ -21,7 +21,7 @@ export function useLauncherActions({
     if (outcome.history || outcome.hide) {
       resetSearch();
       if (outcome.hide) {
-        await launcherHost.hide();
+        if (await launcherHost.hide()) onHidden();
         await launcherHost.clearContext();
       }
       await refresh();

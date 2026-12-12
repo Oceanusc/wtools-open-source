@@ -26,8 +26,8 @@
       >
         <div class="item-icon">
           <img
-            v-if="item._resolvedIcon || item.icon"
-            :src="item._resolvedIcon || item.icon"
+            v-if="item.icon"
+            :src="item.icon"
             alt=""
             draggable="false"
           />

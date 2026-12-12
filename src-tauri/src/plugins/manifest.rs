@@ -1,4 +1,5 @@
 mod rules;
+pub(crate) use rules::release_patterns;
 
 use super::archive::{safe_path, Package};
 use crate::{launcher::catalog::{self, Payload}, clipboard::commands::encode_rgba_png, platform::WindowInfo, settings::preferences::Preferences};
@@ -7,7 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use rules::{content_kind, matches_extension, matches_rule, matches_window, window_payload};
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::Path, sync::{Arc, LazyLock}};
+use std::{collections::HashSet, path::Path, sync::{Arc, LazyLock, OnceLock}};
 
 const IMAGE_PNG_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -38,6 +39,8 @@ pub struct Manifest {
     platform: Value,
     #[serde(default)]
     pub features: Vec<Feature>,
+    #[serde(skip)]
+    names: Arc<OnceLock<(catalog::IndexedKeyword, catalog::IndexedKeyword)>>,
     #[serde(default)]
     pub(super) tools: Vec<ToolDefinition>,
 }
@@ -93,6 +96,56 @@ pub struct Feature {
     platform: Value,
     #[serde(default, rename = "mainPush")]
     main_push: Value,
+    #[serde(skip)]
+    keywords: Arc<OnceLock<KeywordIndex>>,
+}
+
+struct KeywordIndex {
+    plugin_id: String,
+    labels: std::collections::HashMap<String, (String, catalog::IndexedKeyword)>,
+}
+
+impl Feature {
+    fn keyword_index(&self, plugin_id: &str) -> &KeywordIndex {
+        self.keywords.get_or_init(|| KeywordIndex {
+            plugin_id: plugin_id.to_owned(),
+            labels: self.cmds.iter().filter_map(Value::as_str).map(|label| {
+                let id = super::keyword_shortcut_key(plugin_id, &self.code, label);
+                (label.to_owned(), (id, catalog::IndexedKeyword::new(label)))
+            }).collect(),
+        })
+    }
+
+    fn keyword_hit(&self, plugin_id: &str, label: &str, query: &str, normalized: &str,
+        prefs: &Preferences, enabled: bool) -> Option<String>
+    {
+        let index = self.keyword_index(plugin_id);
+        let (cached_id, keyword) = index.labels.get(label)?;
+        let alternate;
+        let id = if index.plugin_id == plugin_id {
+            cached_id
+        } else {
+            alternate = super::keyword_shortcut_key(plugin_id, &self.code, label);
+            &alternate
+        };
+        (prefs.command_enabled(id) == enabled
+            && (keyword.matches(normalized) || prefs.alias_matches(id, query))).then(|| id.clone())
+    }
+}
+
+#[test]
+fn keyword_index_keeps_live_overrides_and_plugin_identity() {
+    let f: Feature = serde_json::from_value(json!({"code":"notes","cmds":["记事本"]})).unwrap();
+    let mut prefs = Preferences::default();
+    let id = super::keyword_shortcut_key("a", "notes", "记事本");
+    assert_eq!(f.keyword_hit("a", "记事本", "JSB", "jsb", &prefs, true), Some(id.clone()));
+    prefs.command_overrides.insert(id, crate::launcher::command_manager::Override {
+        enabled: false, aliases: vec!["memo".into()],
+    });
+    assert!(f.keyword_hit("a", "记事本", "jsb", "jsb", &prefs, true).is_none());
+    assert!(f.keyword_hit("a", "记事本", "memo", "memo", &prefs, false).is_some());
+    assert!(f.keyword_hit("b", "记事本", "jsb", "jsb", &prefs, true).is_some());
+    assert!(serde_json::to_value(f).unwrap().get("keywords").is_none());
 }
 
 #[derive(Clone, Serialize)]
@@ -211,6 +264,14 @@ impl Manifest {
             .map(|_| "此插件依赖外部运行环境，WTools 仅运行 Web 插件。")
     }
 
+    pub(super) fn matches_name(&self, normalized: &str) -> bool {
+        let (title, name) = self.names.get_or_init(|| (
+            catalog::IndexedKeyword::new(self.title()),
+            catalog::IndexedKeyword::new(&self.name),
+        ));
+        title.matches(normalized) || name.matches(normalized)
+    }
+
     pub fn title(&self) -> &str {
         if !self.title.trim().is_empty() {
             &self.title
@@ -246,6 +307,7 @@ impl Manifest {
     pub(super) fn commands(
         &self,
         query: &str,
+        normalized: &str,
         context: Option<&Payload>,
         plugin_id: &str,
         prefs: &Preferences,
@@ -267,10 +329,7 @@ impl Manifest {
                 }
                 if let Some(label) = rule.as_str() {
                     if context.is_some() { continue; }
-                    let id = super::keyword_shortcut_key(plugin_id, &f.code, label);
-                    if prefs.command_enabled(&id)
-                        && (catalog::keyword_matches(label, query) || prefs.alias_matches(&id, query))
-                    {
+                    if let Some(id) = f.keyword_hit(plugin_id, label, query, normalized, prefs, true) {
                         hits.push((
                             label.to_owned(),
                             Enter {
@@ -339,13 +398,11 @@ impl Manifest {
         })
     }
 
-    pub(super) fn disabled_keyword_matches(&self, query: &str, plugin_id: &str, prefs: &Preferences) -> bool {
+    pub(super) fn disabled_keyword_matches(&self, query: &str, normalized: &str, plugin_id: &str, prefs: &Preferences) -> bool {
         if query.is_empty() { return false; }
         self.features.iter().filter(|feature| windows(&feature.platform)).any(|feature| {
             feature.cmds.iter().filter_map(Value::as_str).any(|label| {
-                let id = super::keyword_shortcut_key(plugin_id, &feature.code, label);
-                !prefs.command_enabled(&id)
-                    && (catalog::keyword_matches(label, query) || prefs.alias_matches(&id, query))
+                feature.keyword_hit(plugin_id, label, query, normalized, prefs, false).is_some()
             })
         })
     }

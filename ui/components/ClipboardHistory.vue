@@ -1,8 +1,11 @@
 <script setup>
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, shallowReactive, watch } from "vue";
+import { createHistoryPreviews } from "../launcher/historyPreviews.js";
+import { launcherHost } from "../host/launcher";
 import icons from "../assets/ztools-icons.js";
 
 const props = defineProps({
+  revision: Number,
   rows: { type: Array, required: true },
   filter: { type: String, required: true },
   historyCount: { type: Number, required: true },
@@ -25,7 +28,7 @@ const activeId = ref(null);
 const chosen = ref(new Set());
 const expanded = ref(new Set());
 const records = computed(() => props.rows.flatMap((row, index) =>
-  row.history ? [{ ...row.history, index, kind: row.kind, title: row.title }] : []));
+  row.history ? [shallowReactive({ ...row.history, index, kind: row.kind, title: row.title })] : []));
 const cursor = computed(() => records.value.findIndex(({ id }) => id === activeId.value));
 const active = computed(() => records.value[cursor.value]);
 const selection = computed(() => records.value.filter(({ id }) => chosen.value.has(id)));
@@ -47,6 +50,37 @@ watch(records, (next, previous) => {
     activeId.value = next[Math.max(0, Math.min(next.length - 1, oldIndex))]?.id ?? null;
   }
 }, { immediate: true });
+
+const previews = createHistoryPreviews(launcherHost.historyPreview, () => props.revision);
+function loadPreview(record) {
+  if (!props.loading) previews.request(record);
+}
+
+// A new search owns new record objects. Late replies cannot update the next list.
+watch([records, () => props.loading, list], ([items, loading, root], _, cleanup) => {
+  if (loading || !root) return;
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      const item = items[Number(entry.target.dataset.imageIndex)];
+      if (item && items === records.value) loadPreview(item);
+    }
+  }, { root, rootMargin: "120px" });
+  cleanup(() => {
+    observer.disconnect();
+    previews.clear();
+  });
+  for (const element of root.querySelectorAll("[data-image-index]")) observer.observe(element);
+  for (const item of items) {
+    if (expanded.value.has(item.id)) loadPreview(item);
+  }
+}, { flush: "post" });
+
+function togglePreview(record) {
+  toggle(expanded, record.id);
+  if (expanded.value.has(record.id)) loadPreview(record);
+}
 
 function resetSelection() {
   press = null;
@@ -230,6 +264,7 @@ defineExpose({ focus, applyMenu });
         aria-multiselectable="true" :aria-busy="loading"
         :aria-activedescendant="active ? `clipboard-record-${active.id}` : undefined">
         <div v-for="record in records" :id="`clipboard-record-${record.id}`" :key="record.id" class="clipboard-record"
+          :data-image-index="record.kind === 'image' && record.deferred ? record.index : undefined"
           :class="{ current: record.id === activeId, chosen: chosen.has(record.id), draggable: record.kind !== 'text' }"
           role="option" :aria-selected="chosen.has(record.id)" @click="onClick($event, record)"
           @dblclick="!ignoreClick && !$event.shiftKey && action('paste', [record])"
@@ -250,11 +285,11 @@ defineExpose({ focus, applyMenu });
             :class="{ expanded: expanded.has(record.id) }" draggable="false" loading="lazy" />
           <p v-else class="record-text">{{ record.title }}</p>
           <div class="record-meta record-footer">
-            <span>{{ record.size }}</span>
-            <button v-if="record.image || record.files?.length > 4 || record.text?.length > 120
+            <span>{{ record.size }}{{ record.failed && record.deferred ? " · 预览加载失败" : "" }}</span>
+            <button v-if="record.deferred || record.image || record.files?.length > 4 || record.text?.length > 120
                 || record.text?.split('\n').length > 3" type="button" class="expand-button" tabindex="-1"
               :aria-expanded="expanded.has(record.id)" @pointerdown.stop @dblclick.stop
-              @click.stop="toggle(expanded, record.id)">{{ expanded.has(record.id) ? '收起' : '展开' }}</button>
+              @click.stop="togglePreview(record)">{{ expanded.has(record.id) ? '收起' : '展开' }}</button>
           </div>
         </div>
         <p v-if="!records.length" class="clipboard-empty">

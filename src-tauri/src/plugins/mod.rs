@@ -24,6 +24,7 @@ pub(crate) mod memos;
 mod memo_transfer;
 mod todo;
 mod manifest;
+pub(crate) use manifest::release_patterns;
 pub(crate) mod market;
 mod official;
 mod processes;

@@ -44,26 +44,34 @@ impl Registry {
         prefs: &Preferences,
         recommendation_pins: &[String],
     ) -> Vec<ResultRow> {
+        self.rows_until_cancelled(query, context, prefs, recommendation_pins, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn rows_until_cancelled(
+        &self, query: &str, context: Option<&Payload>, prefs: &Preferences,
+        recommendation_pins: &[String], cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Vec<ResultRow> {
         let mut rows = Vec::new();
         let mut recommendations = Vec::new();
         let query = query.trim();
         if query.len() > 64 * 1024 {
             return rows;
         }
+        let normalized = catalog::key(query);
         for plugin in self.installed.iter().filter(|p| p.available()) {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return Vec::new(); }
             let manifest = &plugin.manifest;
-            let mut commands = manifest.commands(query, context, &plugin.id, prefs);
+            let mut commands = manifest.commands(query, &normalized, context, &plugin.id, prefs);
             let entry_id = format!("plugin:{}", plugin.id);
             if context.is_none()
                 && prefs.command_enabled(&entry_id)
                 && (query.is_empty()
-                    || catalog::keyword_matches(manifest.title(), query)
-                    || catalog::keyword_matches(&manifest.name, query)
+                    || manifest.matches_name(&normalized)
                     || prefs.alias_matches(&entry_id, query))
                 && !commands
                     .iter()
                     .any(|(_, enter, _)| !enter.is_recommendation())
-                && !manifest.disabled_keyword_matches(query, &plugin.id, prefs)
+                && !manifest.disabled_keyword_matches(query, &normalized, &plugin.id, prefs)
             {
                 commands.push((
                     manifest.title().to_owned(),
@@ -79,10 +87,12 @@ impl Registry {
                 }
             }
         }
+        let ranks: std::collections::HashMap<_, _> = recommendation_pins.iter()
+            .enumerate().rev().map(|(i, key)| (key, i)).collect();
         recommendations.sort_by_key(|row| {
             row.recommendation_key
                 .as_ref()
-                .and_then(|key| recommendation_pins.iter().position(|pin| pin == key))
+                .and_then(|key| ranks.get(key).copied())
                 .unwrap_or(usize::MAX)
         });
         rows.extend(recommendations.into_iter().take(80));

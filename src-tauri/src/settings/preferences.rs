@@ -9,6 +9,22 @@ use std::{
 const STATE_FILE: &str = "state.json";
 const RECENT_LIMIT: usize = 24;
 
+#[test]
+fn ranking_revision_ignores_unrelated_writes() {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("wtools-ranking-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut prefs = Preferences::default();
+    prefs.update_in(&dir, |p| p.appearance.wallpaper_blur = 8).unwrap();
+    assert_eq!(prefs.ranking_revision, 0);
+    prefs.update_in(&dir, |p| p.pins.push("notes".into())).unwrap();
+    assert_eq!(prefs.ranking_revision, 1);
+    prefs.update_in(&dir, |p| p.command_overrides.clear()).unwrap();
+    assert_eq!(prefs.ranking_revision, 1);
+    fs::remove_file(dir.join(STATE_FILE)).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -29,9 +45,24 @@ pub struct Preferences {
     pub auto_sync_conflict: Option<String>,
     #[serde(skip)]
     load_error: Option<String>,
+    #[serde(skip)]
+    pub(crate) ranking_revision: u64,
 }
 
 impl Preferences {
+    // Only fields read by catalog ranking and plugin matching.
+    pub(crate) fn ranking_snapshot(&self) -> Self {
+        Self {
+            pins: self.pins.clone(),
+            recent: self.recent.clone(),
+            panel_pins: self.panel_pins.clone(),
+            recommendation_pins: self.recommendation_pins.clone(),
+            command_overrides: self.command_overrides.clone(),
+            ranking_revision: self.ranking_revision,
+            ..Self::default()
+        }
+    }
+
     pub fn command_enabled(&self, id: &str) -> bool {
         self.command_overrides
             .get(id)
@@ -85,15 +116,66 @@ impl Preferences {
         fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
         platform::atomic_write(&dir.join(STATE_FILE), &bytes).map_err(|error| error.to_string())?;
+        let changed = self.recent != next.recent || self.pins != next.pins
+            || self.panel_pins != next.panel_pins || self.recommendation_pins != next.recommendation_pins
+            || self.command_overrides != next.command_overrides;
+        next.ranking_revision = self.ranking_revision.wrapping_add(u64::from(changed));
         *self = next;
         Ok(())
     }
 
     pub(crate) fn record_recent(&mut self, key: String) -> Result<(), String> {
+        if self.recent_is_current(&key) {
+            return Ok(());
+        }
         self.update(|prefs| {
             prefs.recent.retain(|item| item != &key);
             prefs.recent.insert(0, key);
             prefs.recent.truncate(RECENT_LIMIT);
         })
     }
+
+    fn recent_is_current(&self, key: &str) -> bool {
+        self.load_error.is_none() && self.recent.len() <= RECENT_LIMIT
+            && self.recent.first().is_some_and(|first| first == key)
+            && !self.recent.iter().skip(1).any(|other| other == key)
+    }
+}
+
+#[test]
+fn repeated_launch_only_skips_a_normalized_recent_list() {
+    let mut prefs = Preferences::default();
+    assert!(!prefs.recent_is_current("a"));
+    prefs.recent = vec!["a".into(), "b".into()];
+    assert!(prefs.recent_is_current("a"));
+    assert!(!prefs.recent_is_current("b"));
+    prefs.recent.push("a".into());
+    assert!(!prefs.recent_is_current("a"));
+}
+
+#[test]
+#[ignore = "manual release benchmark"]
+fn benchmark_repeated_launch() {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("wtools-recent-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut prefs = Preferences::default();
+    prefs.recent = (0..RECENT_LIMIT).map(|i| format!("app-{i}")).collect();
+    for skip in [false, true] {
+        let start = std::time::Instant::now();
+        let mut writes = 0;
+        for _ in 0..100 {
+            let key = std::hint::black_box("app-0").to_owned();
+            if skip && prefs.recent_is_current(&key) { continue; }
+            prefs.update_in(&dir, |p| {
+                p.recent.retain(|item| item != &key);
+                p.recent.insert(0, key);
+                p.recent.truncate(RECENT_LIMIT);
+            }).unwrap();
+            writes += 1;
+        }
+        println!("100 repeated launches skip={skip} writes={writes} elapsed={:?}", start.elapsed());
+    }
+    fs::remove_file(dir.join(STATE_FILE)).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

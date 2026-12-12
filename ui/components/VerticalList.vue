@@ -22,7 +22,7 @@
       @contextmenu.prevent="$emit('contextmenu', app, $event)"
     >
       <div class="item-icon">
-        <img v-if="app.iconSources || app.icon" :src="iconSource(app, 32)" alt="" draggable="false" />
+        <img v-if="app.iconSources || app.icon" :src="iconSource(app, 32) ?? undefined" alt="" draggable="false" />
         <span
           v-if="app.pluginName && isDevelopmentPluginName(app.pluginName)"
           class="item-dev-badge"

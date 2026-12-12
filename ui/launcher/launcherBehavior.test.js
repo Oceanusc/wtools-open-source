@@ -65,3 +65,20 @@ test("repeated blur does not restart sleep and showing cancels it", (t) => {
   t.mock.timers.tick(10_000);
   assert.equal(state.sleeps, 1);
 });
+
+test("a hidden startup sleeps without a blur and a late visibility reply cannot override show", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const settings = { mainWindowSleep: true, mainWindowSleepSeconds: 10 };
+  const hidden = fixture(settings);
+  const visible = fixture(settings);
+  const racing = fixture(settings);
+  await hidden.behavior.onStartup(async () => false);
+  await visible.behavior.onStartup(async () => true);
+  const pending = racing.behavior.onStartup(async () => false);
+  racing.behavior.onShown(true);
+  await pending;
+  t.mock.timers.tick(10_000);
+  assert.equal(hidden.state.sleeps, 1);
+  assert.equal(visible.state.sleeps, 0);
+  assert.equal(racing.state.sleeps, 0);
+});

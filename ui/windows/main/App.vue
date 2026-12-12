@@ -6,7 +6,7 @@ import SearchBox from "../../components/SearchBox.vue";
 import ShortcutDialog from "../../components/ShortcutDialog.vue";
 import VerticalList from "../../components/VerticalList.vue";
 import { isSettingsView } from "../../components/settings/views.js";
-import { invoke } from "../../host/index.js";
+import { invoke, isWindowVisible } from "../../host/index.js";
 import { launcherHost } from "../../host/launcher";
 import { localSearchHost } from "../../host/localSearch";
 import { panelHost } from "../../host/panel";
@@ -34,7 +34,7 @@ const {
 const { searchPlaceholder, showRecentInSearch, showMatchRecommendation, autoClear, general, loadGeneralSettings } = launcherSettings.general;
 const { loadRetentionDays } = launcherSettings.clipboard;
 const {
-  updatePrompt, checkingUpdate, checkUpdate, installingUpdate, installUpdate, dismissUpdate, openUpdatePage,
+  updatePrompt, checkingUpdate, checkUpdate, installingUpdate, updateStatus, installUpdate, dismissUpdate, openUpdatePage,
 } = launcherSettings.updates;
 
 const view = ref("launch");
@@ -77,7 +77,7 @@ const {
 let busy = false;
 let clearTimer;
 const actions = useLauncherActions({
-  search: launcherSearch, navigation, isGrid, isSettings, perform, report, resetSearch, switchView, activateSearch, toggleMenu,
+  search: launcherSearch, navigation, isGrid, isSettings, perform, report, resetSearch, switchView, activateSearch, toggleMenu, onHidden: () => behavior.onHidden(),
 });
 const { run, runMainPush, executeFromInput, reload, editTools, showItemMenu, showRowMenu, reorderPins } = actions;
 const clipboard = useLauncherClipboard({
@@ -248,6 +248,9 @@ watch(query, () => {
 });
 
 onMounted(() => {
+  subscribe("app-update-progress", (message) => {
+    if (installingUpdate.value) updateStatus.value = message;
+  });
   subscribeLauncherEvents({
     subscribe, view, search: launcherSearch, navigation, actions, clipboardHistory, behavior, hide, report,
     activateSearch, refreshSyncAppearance, editShortcut, showInstalledPlugin, changeView,
@@ -255,7 +258,9 @@ onMounted(() => {
   refreshSyncAppearance();
   loadRetentionDays();
   loadAppearanceConfig();
-  loadGeneralSettings();
+  loadGeneralSettings().then(() => {
+    if (!isUnmounted()) return behavior.onStartup(isWindowVisible);
+  }).catch((error) => report(error, true));
   checkUpdate();
   refresh().then(() => {
     if (isUnmounted()) return;
@@ -291,7 +296,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="updatePrompt" ref="updateBanner" class="app-update">
-        <span role="status">{{ installingUpdate ? "正在下载并校验更新…" : `发现 WTools 新版本 v${updatePrompt}` }}</span>
+        <span role="status">{{ installingUpdate ? updateStatus : `发现 WTools 新版本 v${updatePrompt}` }}</span>
         <button type="button" class="control-btn primary" :disabled="checkingUpdate || installingUpdate" @click="installUpdate">
           立即更新
         </button>
@@ -322,7 +327,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <component :is="historyComponent" v-if="view === 'history'" ref="clipboardHistory" v-model="query" :rows="rows"
+    <component :is="historyComponent" v-if="view === 'history'" ref="clipboardHistory" v-model="query" :rows="rows" :revision="model.revision"
       :filter="historyFilter" :history-count="model.historyCount" :loading="historyLoading"
       @filter="changeHistoryFilter" @close="changeView('launch')" @clear="clearClipboardHistory"
       @action="clipboardAction" @menu="showRowMenu" />

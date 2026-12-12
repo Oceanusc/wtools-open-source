@@ -13,10 +13,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useColorScheme } from '../shared/appearance-adapter.js'
-import { analyzeImage } from '../shared/appearance-adapter.js'
+import { analyzeImage as analyzeSource } from '../shared/appearance-adapter.js'
 
 const props = defineProps<{
-  src: string
+  src?: string | null
   alt?: string
   forceAdaptive?: boolean // 强制启用自适应（跳过检测）
 }>()
@@ -33,28 +33,24 @@ const analysisResult = ref<{
   needsAdaptation: boolean
 } | null>(null)
 
-const isAnalyzing = ref(false)
 const isVisible = ref(false)
 const imgRef = ref<HTMLImageElement>()
 let observer: IntersectionObserver | null = null
 const TRANSPARENT_PIXEL =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3C/svg%3E"
 
-const displaySrc = computed(() => (isVisible.value ? props.src : TRANSPARENT_PIXEL))
+const displaySrc = computed(() => (isVisible.value && props.src ? props.src : TRANSPARENT_PIXEL))
 
 // 分析图片
 async function analyzeImage(): Promise<void> {
-  if (isAnalyzing.value || !props.src) return
-
-  isAnalyzing.value = true
+  const src = props.src
+  if (!src) return
   try {
-    const result = await analyzeImage(props.src)
-    analysisResult.value = result
+    const result = await analyzeSource(src)
+    if (src === props.src) analysisResult.value = result
   } catch (error) {
     console.error('[AdaptiveIcon] 图片分析失败:', error)
-    analysisResult.value = null
-  } finally {
-    isAnalyzing.value = false
+    if (src === props.src) analysisResult.value = null
   }
 }
 

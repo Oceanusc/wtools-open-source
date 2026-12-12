@@ -22,14 +22,15 @@ fn main() {
         std::process::exit(code);
     }
     let start_hidden = std::env::args_os().skip(1).any(|arg| arg == app::startup::BACKGROUND_ARG);
-    if settings::preferences::Preferences::load().general.disable_gpu {
+    let session = Session::load();
+    if session.prefs.general.disable_gpu {
         unsafe { std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu") };
     }
     tauri::Builder::default()
         .manage(sync::SyncManager::load())
         .manage(settings::tasks::Scheduler::default())
         .manage(desktop::panel::Panel::load())
-        .manage(clipboard::history::History::load())
+        .manage(clipboard::history::History::default())
         .manage(input::shortcuts::Shortcuts::default())
         .manage(Mutex::new(plugins::Registry::load()))
         .manage(plugins::market::Market::default())
@@ -38,7 +39,7 @@ fn main() {
         .manage(plugins::network::Requests::default())
         .manage(plugins::main_push::Replies::default())
         .register_asynchronous_uri_scheme_protocol(plugins::SCHEME, plugins::runtime::dispatch)
-        .manage(Mutex::new(app::session::Session::load()))
+        .manage(Mutex::new(session))
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().skip(1).any(|arg| arg == app::startup::BACKGROUND_ARG) {
                 show(app);
@@ -69,7 +70,7 @@ fn main() {
             app::tray::install(app, &hotkey)?;
             desktop::panel::init(app.handle());
             desktop::floating_ball::init(app.handle());
-            clipboard::history::start(app.handle().clone());
+            clipboard::history::start(&main);
             plugins::memos::start(app.handle().clone());
             launcher::watch::start(app.handle().clone());
             launcher::watch::refresh_while_visible(app.handle().clone());
@@ -93,6 +94,7 @@ fn main() {
             search::local::local_search_index_drive,
             search::local::local_search_action,
             search::local::local_search_preview,
+            launcher::search::history_preview,
             launcher::search::row_icons,
             launcher::window::resize_launcher,
             desktop::floating_ball::show_from_floating_ball,
@@ -159,6 +161,7 @@ fn main() {
             desktop::panel::config::super_panel_config,
             desktop::panel::config::super_panel_save,
             desktop::panel::super_panel_open,
+            desktop::panel::super_panel_ready,
             desktop::panel::super_panel_snapshot,
             desktop::panel::super_panel_execute,
             desktop::panel::super_panel_close,

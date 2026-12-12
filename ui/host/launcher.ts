@@ -29,6 +29,7 @@ interface SearchRow {
   shortcut?: string;
   icon?: string;
   history?: {
+    deferred: boolean;
     id: string;
     createdAt: number;
     favorite: boolean;
@@ -40,6 +41,8 @@ interface SearchRow {
 }
 
 interface SearchRequest {
+  page: string;
+  requestId: number;
   query: string;
   history: boolean;
   historyFilter: HistoryFilter | null;
@@ -94,6 +97,7 @@ export interface LauncherPushGroup {
 type RowEvent = [revision: number, index: number];
 
 export interface LauncherEvents {
+  "app-update-progress": string;
   "tauri://blur": null;
   "launcher-focus": { recaptured: boolean; wasHidden: boolean };
   "launcher-window-context": null;
@@ -120,7 +124,8 @@ export function listenLauncher<Event extends keyof LauncherEvents>(
   event: Event,
   handler: (payload: LauncherEvents[Event]) => void,
 ): Promise<() => void> {
-  const subscribe = event === "tauri://blur" || event === "launcher-shortcut-captured" ? listenWindow : listen;
+  const subscribe = event === "tauri://blur" || event === "launcher-shortcut-captured"
+    || event === "app-update-progress" ? listenWindow : listen;
   return subscribe(event, (message: { payload: LauncherEvents[Event] }) => handler(message.payload));
 }
 
@@ -129,6 +134,8 @@ export const launcherHost = {
   sleep: (): Promise<boolean> => invoke("launcher_sleep"),
   resize: (height: number): Promise<void> => invoke("resize_launcher", { height }),
   search: (request: SearchRequest): Promise<SearchResponse> => invoke("search", request),
+  historyPreview: (request: RowIndices): Promise<NonNullable<SearchRow["history"]>[]> =>
+    invoke("history_preview", request),
   rowIcons: (request: RowIndices): Promise<[number, import("../shared/ztools-types").IconSource[] | null][]> =>
     invoke("row_icons", request),
   searchMainPush: (revision: number, enabled: boolean): Promise<void> =>

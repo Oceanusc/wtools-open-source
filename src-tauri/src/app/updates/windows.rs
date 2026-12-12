@@ -2,8 +2,8 @@ use crate::platform;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    fs::{self, File, OpenOptions},
+    io,
     os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -24,6 +24,27 @@ use windows_sys::Win32::{
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\WTools";
 const UPDATE_SCRIPT: &str = include_str!("apply.ps1");
+
+// The first main-window search confirms that WebView2 and the command bridge are live.
+pub(crate) fn confirm_startup() {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+    };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(token) = std::env::var("WTOOLS_UPDATE_TOKEN") else { return };
+        if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) { return; }
+        let name: Vec<_> = format!("Local\\WTools-Started-{token}").encode_utf16().chain([0]).collect();
+        unsafe {
+            let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+            if !event.is_null() {
+                SetEvent(event);
+                CloseHandle(event);
+            }
+        }
+    });
+}
 
 pub(super) struct Target {
     exe: PathBuf,
@@ -68,9 +89,8 @@ impl Target {
     pub(super) fn start_update(
         &self,
         filename: &str,
-        bytes: &[u8],
-        digest: &str,
         version: &str,
+        prepare: impl FnOnce(&mut File, &Path) -> Result<String, String>,
     ) -> Result<(), String> {
         let root = if self.is_installed() {
             platform::config_dir()
@@ -90,21 +110,25 @@ impl Target {
 
         let package = stage.join(filename);
         let ready = stage.join("ready");
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&package)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
+        let archive = stage.join("download.zip");
+        let result = (|| -> Result<(), String> {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&package)
+                .map_err(|error| format!("无法创建更新文件：{error}"))?;
+            let digest = prepare(&mut file, &archive)?;
+            file.sync_all().map_err(|error| format!("无法保存更新文件：{error}"))?;
             drop(file);
-            self.launch_worker(&package, &ready, digest, version)
+            if archive.exists() {
+                fs::remove_file(&archive).map_err(|error| format!("无法清理更新压缩包：{error}"))?;
+            }
+            self.launch_worker(&package, &ready, &digest, version)
+                .map_err(|error| format!("无法启动更新：{error}"))
         })();
         if let Err(error) = result {
+            let _ = fs::remove_file(&archive);
             let _ = fs::remove_file(&ready);
             let _ = fs::remove_file(&package);
             let _ = fs::remove_dir(&stage);
-            return Err(format!("无法启动更新：{error}"));
+            return Err(error);
         }
         Ok(())
     }

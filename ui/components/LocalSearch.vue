@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, s
 import { localSearchHost, type FileAction, type FileCategory, type FileMatch, type FileOrder, type FilePage, type FilePreview } from "../host/localSearch";
 import searchIcon from "../assets/local-search.png";
 import MenuActionIcon from "./MenuActionIcon.vue";
+import { createPreviewQueue } from "../launcher/previewQueue";
 
 const categories: [FileCategory, string][] = [
   ["all", "全部"], ["folders", "文件夹"], ["files", "文件"],
@@ -57,7 +58,7 @@ const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" });
 let request = 0;
 let nextPage = 0;
-let previewRequest = 0;
+const previews = createPreviewQueue(localSearchHost.preview);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let indexWaitTimer: ReturnType<typeof setTimeout> | undefined;
 let listObserver: ResizeObserver | undefined;
@@ -114,15 +115,7 @@ function clearSearchTimers() {
   clearTimeout(indexWaitTimer);
 }
 
-function search(indexNotice = "") {
-  if (unmounted) return;
-  if (updatingIndex.value) {
-    searchAfterIndex = true;
-    return;
-  }
-  clearSearchTimers();
-  const token = ++request;
-  const previous = selected.value?.path;
+function resetResults() {
   busy.value = true;
   loadingMore.value = false;
   loadError.value = "";
@@ -135,8 +128,26 @@ function search(indexNotice = "") {
   selected.value = null;
   list.value?.scrollTo(0, 0);
   scrollTop.value = 0;
-  notice.value = indexNotice;
   menu.value = null;
+  notice.value = "";
+}
+
+function search(indexNotice = "", delay = 0) {
+  if (unmounted) return;
+  if (updatingIndex.value) {
+    searchAfterIndex = true;
+    return;
+  }
+  clearSearchTimers();
+  const token = ++request;
+  const previous = selected.value?.path;
+  resetResults();
+  notice.value = indexNotice;
+  if (delay) timer = setTimeout(() => startQuery(token, previous, indexNotice), delay);
+  else startQuery(token, previous, indexNotice);
+}
+
+function startQuery(token: number, previous: string | undefined, indexNotice: string) {
   indexWaitTimer = setTimeout(() => {
     request++;
     clearTimeout(timer);
@@ -173,14 +184,8 @@ async function fetchFirstPage(token: number, previous: string | undefined, index
 }
 
 watch([query, drive, category, order], () => {
-  clearSearchTimers();
-  if (updatingIndex.value) {
-    searchAfterIndex = true;
-    return;
-  }
-  request++;
-  busy.value = true;
-  timer = setTimeout(() => search(), 160);
+  // Invalidate stale actions now and debounce only the host request.
+  search("", 160);
 });
 
 async function loadDrives() {
@@ -192,21 +197,23 @@ async function loadDrives() {
   }
 }
 
-watch([showPreview, () => selected.value?.path], async ([enabled, path]) => {
-  const token = ++previewRequest;
+function refreshPreview() {
+  const path = selected.value?.path;
+  previews.cancel();
   preview.value = null;
   previewBusy.value = false;
-  if (!enabled || !path || selected.value?.directory) return;
+  if (!showPreview.value || !path || selected.value?.directory) return;
   previewBusy.value = true;
-  try {
-    const next = await localSearchHost.preview(path);
-    if (token === previewRequest) preview.value = next;
-  } catch (error) {
-    if (token === previewRequest) preview.value = { kind: "error", message: String(error) };
-  } finally {
-    if (token === previewRequest) previewBusy.value = false;
-  }
-});
+  previews.schedule(path, (next) => {
+    preview.value = next;
+    previewBusy.value = false;
+  }, (error) => {
+    preview.value = { kind: "error", message: String(error) };
+    previewBusy.value = false;
+  });
+}
+
+watch([showPreview, () => selected.value?.path], refreshPreview);
 
 function onListScroll() {
   const scroller = list.value;
@@ -244,7 +251,7 @@ function openMenu(event: MouseEvent, row: FileMatch) {
 
 async function fileAction(action: FileAction, row = selected.value) {
   menu.value = null;
-  if (!row) return;
+  if (!row || busy.value || !rowPaths.has(row.path)) return;
   try {
     await localSearchHost.action(row.path, action);
   } catch (error) {
@@ -318,7 +325,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true;
   request++;
-  previewRequest++;
+  previews.cancel();
   clearSearchTimers();
   listObserver?.disconnect();
   window.removeEventListener("focus", refreshOnFocus);
@@ -397,6 +404,7 @@ onBeforeUnmount(() => {
           <template v-else-if="preview?.kind === 'text'"><pre>{{ preview.content }}</pre><p v-if="preview.truncated">仅显示文件开头</p></template>
           <p v-else class="preview-status">{{ previewBusy ? "正在读取…" : preview?.kind === "error" ? preview.message : "此项目可直接打开查看" }}</p>
           <div class="preview-actions">
+            <button v-if="preview?.kind === 'error'" class="control" type="button" @click="refreshPreview">重试预览</button>
             <button class="control" type="button" @click="fileAction('open')">打开</button>
             <button class="control" type="button" @click="fileAction('locate')">所在位置</button>
           </div>
@@ -482,7 +490,7 @@ onBeforeUnmount(() => {
 .preview img { width: 100%; max-height: 320px; object-fit: contain; }
 .preview pre { white-space: pre-wrap; margin: 0; user-select: text; }
 .preview-path, .preview-status { color: var(--muted); font-size: 12px; }
-.preview-actions { display: flex; gap: 6px; margin-top: 12px; }
+.preview-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .search-footer { flex-wrap: wrap; gap: 9px 15px; border-top: 1px solid var(--line); }
 .search-footer select { min-inline-size: 10em; }
 .preview-toggle, .result-summary { display: flex; align-items: center; gap: 8px; }

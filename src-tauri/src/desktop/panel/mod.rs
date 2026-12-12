@@ -12,8 +12,8 @@ use crate::{
 };
 use config::Config;
 use serde::Serialize;
-use std::sync::{atomic::{AtomicU64, Ordering}, Mutex};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
+use std::sync::{atomic::{AtomicU64, Ordering}, Condvar, Mutex};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
 const LABEL: &str = "super-panel";
@@ -39,6 +39,7 @@ pub struct Panel {
     config: Mutex<Config>,
     content: Mutex<Content>,
     open_request: AtomicU64,
+    ready: (Mutex<bool>, Condvar),
 }
 
 impl Panel {
@@ -46,6 +47,7 @@ impl Panel {
         let config = Config::load();
         Self {
             config: Mutex::new(config), open_request: AtomicU64::new(0),
+            ready: Default::default(),
             content: Mutex::new(Content {
                 clipboard_sequence: unsafe { GetClipboardSequenceNumber() }, ..Content::default()
             }),
@@ -59,19 +61,43 @@ impl Panel {
 
 pub fn init(app: &AppHandle) {
     mouse::attach(app);
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let handle = window.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, WindowEvent::Focused(false)) { let _ = handle.hide(); }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = handle.hide();
-            }
-        });
-    }
     if app.state::<Panel>().config.lock().unwrap().enabled {
         let _ = mouse::start();
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = panel_window(&app) { eprintln!("{error}"); }
+        });
     }
+}
+
+// Called on a blocking worker only. A first click may race the mouse-trigger warmup.
+fn panel_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    static CREATE: Mutex<()> = Mutex::new(());
+    let _guard = CREATE.lock().unwrap();
+    if let Some(window) = app.get_webview_window(LABEL) { return Ok(window); }
+    let config = app.config().app.windows.iter().find(|window| window.label == LABEL)
+        .ok_or("找不到超级面板窗口配置")?;
+    let window = WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| format!("无法创建超级面板：{error}"))?;
+    let handle = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Focused(false)) {
+            // During first activation WebView2 may transfer focus to a child.
+            let _ = window::hide(handle.clone(), Some(true));
+        }
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = handle.hide();
+        }
+    });
+    Ok(window)
+}
+
+#[tauri::command]
+pub fn super_panel_ready(panel: tauri::State<'_, Panel>) {
+    *panel.ready.0.lock().unwrap() = true;
+    panel.ready.1.notify_all();
 }
 
 fn open(
@@ -80,9 +106,9 @@ fn open(
     capture_clipboard: bool,
     foreground: Option<platform::ForegroundWindow>,
     request: u64,
-) {
+) -> Result<(), String> {
     let panel = app.state::<Panel>();
-    if panel.open_request.load(Ordering::Relaxed) != request { return; }
+    if panel.open_request.load(Ordering::Relaxed) != request { return Ok(()); }
     let sequence = capture_clipboard.then(|| unsafe { GetClipboardSequenceNumber() });
     let clipboard_changed = sequence.is_some_and(|sequence| sequence != panel.content.lock().unwrap().clipboard_sequence);
     let context = clipboard_changed.then(Payload::read).and_then(Result::ok);
@@ -93,17 +119,24 @@ fn open(
     });
     {
         let mut content = panel.content.lock().unwrap();
-        if panel.open_request.load(Ordering::Relaxed) != request { return; }
+        if panel.open_request.load(Ordering::Relaxed) != request { return Ok(()); }
         if let Some(sequence) = sequence { content.clipboard_sequence = sequence; }
         content.context = context;
         content.foreground = foreground;
         content.rows.clear();
         content.revision = content.revision.wrapping_add(1);
     }
+    let window = panel_window(app)?;
+    // Let the page subscribe before showing the window and sending its first open event.
+    let (ready, signal) = &panel.ready;
+    let (loaded, _) = signal.wait_timeout_while(
+        ready.lock().unwrap(), std::time::Duration::from_secs(10), |loaded| !*loaded,
+    ).unwrap();
+    if !*loaded { return Err("超级面板加载超时，请重试".into()); }
+    drop(loaded);
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    app.run_on_main_thread(move || {
         if handle.state::<Panel>().open_request.load(Ordering::Relaxed) != request { return; }
-        let Some(window) = handle.get_webview_window(LABEL) else { return; };
         let mut position = point;
         if let Ok(Some(monitor)) = window.monitor_from_point(f64::from(point.x), f64::from(point.y)) {
             let area = monitor.work_area();
@@ -117,16 +150,17 @@ fn open(
         let _ = window.show();
         let _ = window.set_focus();
         let _ = window.emit("super-panel-open", ());
-    });
+    }).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn super_panel_open(app: AppHandle) -> Result<(), String> {
+pub async fn super_panel_open(app: AppHandle) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or("找不到启动器窗口")?;
     let point = window.cursor_position().map_err(|e| e.to_string())?;
     let request = app.state::<Panel>().next_open_request();
-    open(&app, PhysicalPosition::new(point.x as i32, point.y as i32), false, None, request);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        open(&app, PhysicalPosition::new(point.x as i32, point.y as i32), false, None, request)
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[derive(Serialize)]

@@ -45,7 +45,7 @@ const {
   saveRetentionDays,
 } = props.settings.clipboard;
 const {
-  updateVersion, checkingUpdate, installingUpdate, checkUpdate, installUpdate, openUpdatePage,
+  updateVersion, checkingUpdate, installingUpdate, updateStatus, checkUpdate, installUpdate, openUpdatePage,
 } = props.settings.updates;
 
 const showHotkeyQuickActions = ref(false);
@@ -228,7 +228,7 @@ function report(...args) {
         <div class="setting-label">
           <span>软件更新</span>
           <span v-if="updateVersion" class="setting-desc" role="status">
-            {{ installingUpdate ? "正在下载并校验更新…" : `可更新至 v${updateVersion}` }}
+            {{ installingUpdate ? updateStatus : `可更新至 v${updateVersion}` }}
           </span>
         </div>
         <div class="setting-control">

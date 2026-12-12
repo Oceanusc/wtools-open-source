@@ -56,6 +56,7 @@ export function subscribeLauncherEvents({
     if (view.value === "launch") refresh();
   });
   subscribe("launcher-main-push", onMainPushResult);
+  subscribe("clipboard-history-error", (error) => report(`剪贴板历史：${error}`, true));
   subscribe("clipboard-history-changed", () => {
     if (view.value === "history") return refresh(true);
   });

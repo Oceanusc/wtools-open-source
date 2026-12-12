@@ -94,7 +94,9 @@ unsafe extern "system" fn mouse_event(code: i32, wparam: WPARAM, lparam: LPARAM)
                 let point = PhysicalPosition::new(event.pt.x, event.pt.y);
                 let foreground = platform::ForegroundWindow::capture();
                 tauri::async_runtime::spawn_blocking(move || {
-                    open(&app, point, true, foreground, request)
+                    if let Err(error) = open(&app, point, true, foreground, request) {
+                        eprintln!("{error}");
+                    }
                 });
             }
             if consume {

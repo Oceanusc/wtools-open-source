@@ -3,6 +3,7 @@ import { settingsHost } from "../host/settings";
 import { syncHost } from "../host/sync";
 import { applyAppearance, applyMaterial, applyPrimaryColor, loadAppearance, loadCustomColor, loadMaterial, loadPrimaryColor } from "../shared/theme.js";
 import { createSettingsSaveQueue } from "./settingsSaveQueue.js";
+import { createAppearanceReader } from "./appearanceImages.js";
 
 const rowChoices = [1, 2, 3, 4];
 
@@ -46,24 +47,26 @@ export function useAppearanceSettings(report) {
     darkBgOpacity.value = snapshot.darkBgOpacity ?? 1;
     if (snapshot.primaryColor) primaryColor.value = snapshot.primaryColor;
     if (snapshot.customColor) customColor.value = snapshot.customColor;
-    hasWallpaper.value = Boolean(snapshot.hasWallpaper);
+    hasWallpaper.value = Boolean(snapshot.wallpaperDataUrl);
     wallpaperDataUrl.value = snapshot.wallpaperDataUrl ?? null;
-    hasAvatar.value = Boolean(snapshot.hasAvatar);
+    hasAvatar.value = Boolean(snapshot.avatarDataUrl);
     avatarDataUrl.value = snapshot.avatarDataUrl ?? null;
     wallpaperOpacity.value = snapshot.wallpaperOpacity ?? 0.35;
     wallpaperBlur.value = snapshot.wallpaperBlur ?? 0;
   }
 
+  const readAppearance = createAppearanceReader();
+  const reload = () => readAppearance(settingsHost.appearance());
   const appearanceWrites = createSettingsSaveQueue({
-    save: (config) => settingsHost.appearance(config),
-    reload: () => settingsHost.appearance(),
+    save: (config) => readAppearance(settingsHost.appearance(config)),
+    reload,
     apply: applyAppearanceConfig,
     setBusy: (value) => { appearanceConfigBusy.value = value; },
     report,
   });
 
   function loadAppearanceConfig() {
-    return appearanceWrites.run(() => settingsHost.appearance());
+    return appearanceWrites.run(reload);
   }
 
   function saveAppearanceConfig(config) {
@@ -72,7 +75,7 @@ export function useAppearanceSettings(report) {
 
   function pickWallpaper() {
     if (appearanceConfigBusy.value) return;
-    return appearanceWrites.run(() => settingsHost.pickWallpaper());
+    return appearanceWrites.run(() => readAppearance(settingsHost.pickWallpaper()));
   }
 
   function clearWallpaper() {
@@ -81,7 +84,7 @@ export function useAppearanceSettings(report) {
 
   function pickAvatar() {
     if (appearanceConfigBusy.value) return;
-    return appearanceWrites.run(() => settingsHost.pickAvatar());
+    return appearanceWrites.run(() => readAppearance(settingsHost.pickAvatar()));
   }
 
   function clearAvatar() {

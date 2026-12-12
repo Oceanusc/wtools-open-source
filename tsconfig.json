@@ -9,5 +9,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["ui/components/LocalSearch.vue", "ui/host/*.ts"]
+  "include": ["ui/**/*.ts", "ui/**/*.vue", "ui/**/*.js"],
+  "exclude": ["ui/**/*.test.js"]
 }

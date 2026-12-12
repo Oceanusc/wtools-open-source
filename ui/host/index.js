@@ -2,6 +2,7 @@
 export const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 export const listen = (event, handler) => window.__TAURI__.event.listen(event, handler);
 export const listenWindow = (event, handler) => window.__TAURI__.window.getCurrentWindow().listen(event, handler);
+export const isWindowVisible = () => window.__TAURI__.window.getCurrentWindow().isVisible();
 export const startDragging = () => window.__TAURI__.window.getCurrentWindow().startDragging();
 export const setWindowTheme = (theme) => window.__TAURI__.window.getCurrentWindow().setTheme(theme);
 

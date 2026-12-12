@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSettingsSaveQueue } from "./settingsSaveQueue.js";
+import { createAppearanceReader } from "./appearanceImages.js";
+
+test("keeps queued image changes through scalar writes, cancellation and clearing", async () => {
+  const read = createAppearanceReader();
+  const { queue, applied } = fixture((config) => read(config));
+  queue.run(() => read({ wallpaperDataUrl: "wall", avatarDataUrl: "old" }));
+  queue.run(() => read({ avatarDataUrl: "new" }));
+  queue.run(() => read(null));
+  await queue.save({ windowOpacity: 0.8 });
+  assert.deepEqual(applied, [{ wallpaperDataUrl: "wall", avatarDataUrl: "new", windowOpacity: 0.8 }]);
+  await queue.save({ wallpaperDataUrl: null });
+  assert.deepEqual(applied.at(-1), { wallpaperDataUrl: null, avatarDataUrl: "new" });
+});
 
 function deferred() {
   let resolve;

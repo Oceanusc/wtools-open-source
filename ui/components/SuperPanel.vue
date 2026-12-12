@@ -100,12 +100,12 @@ function handleKeydown(event) {
 }
 
 onMounted(async () => {
-  await refresh();
   unlisten = await panelHost.onOpen(() => {
     applyAppearance(loadAppearance());
     applyMaterial(loadMaterial());
     refresh();
   });
+  await panelHost.ready().catch(report);
 });
 onBeforeUnmount(() => { unlisten?.(); });
 </script>

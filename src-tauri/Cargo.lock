@@ -5577,7 +5577,7 @@ dependencies = [
 
 [[package]]
 name = "wtools"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -5601,6 +5601,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "webview2-com",
  "windows",
  "windows-sys 0.59.0",
  "zip",

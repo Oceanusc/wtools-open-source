@@ -7,7 +7,7 @@ use super::{
 use crate::{launcher::catalog, platform};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::Arc};
 
 #[derive(Clone)]
 pub struct Invocation {
@@ -131,7 +131,7 @@ pub(super) fn hex_hash(hash: &str) -> bool {
 
 #[derive(Default)]
 pub struct Registry {
-    pub(super) installed: Vec<Installed>,
+    pub(super) installed: Arc<Vec<Installed>>,
     pub(super) note: Option<String>,
 }
 
@@ -142,6 +142,14 @@ pub(super) fn folder() -> Result<PathBuf, String> {
 }
 
 impl Registry {
+    pub(crate) fn search_snapshot(&self) -> Self {
+        Self { installed: self.installed.clone(), note: self.note.clone() }
+    }
+
+    pub(crate) fn same_plugins(&self, snapshot: &Self) -> bool {
+        Arc::ptr_eq(&self.installed, &snapshot.installed)
+    }
+
     pub fn load() -> Self {
         let read = (|| -> Result<Vec<Installed>, String> {
             let at = folder()?.join("registry.json");
@@ -168,7 +176,7 @@ impl Registry {
         })();
         match read {
             Ok(installed) => Self {
-                installed,
+                installed: Arc::new(installed),
                 ..Self::default()
             },
             Err(e) => Self {
@@ -182,10 +190,10 @@ impl Registry {
         &mut self,
         edit: impl FnOnce(&mut Vec<Installed>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut next = self.installed.clone();
+        let mut next = self.installed.as_ref().clone();
         let result = edit(&mut next)?;
         self.persist(&next)?;
-        self.installed = next;
+        self.installed = Arc::new(next);
         Ok(result)
     }
 
@@ -220,13 +228,12 @@ impl Registry {
 mod tests {
     use super::*;
 
-    #[test]
-    fn rejected_edits_and_failed_persistence_preserve_memory() {
+    fn example() -> Installed {
         let manifest = Manifest::parse(
             &super::super::archive::Package::parse(&bundled::example_archive().unwrap()).unwrap(),
         )
         .unwrap();
-        let plugin = Installed {
+        Installed {
             dynamic_feature_codes: Vec::new(),
             id: id(&manifest.name),
             manifest,
@@ -238,23 +245,66 @@ mod tests {
             main_push_enabled: false,
             main_push_scanned: true,
             development_dir: None,
-        };
+        }
+    }
+
+    #[test]
+    fn snapshot_matches_example_keywords_and_survives_replacement() {
+        let mut registry = Registry { installed: Arc::new(vec![example()]), note: None };
+        let snapshot = registry.search_snapshot();
+        registry.installed = Arc::default();
+        assert!(!registry.same_plugins(&snapshot));
+        let prefs = crate::settings::preferences::Preferences::default();
+        for (query, label) in [("文本统计", "文本统计"), ("wb tj", "文本统计"), ("TEXT STATS", "text stats")] {
+            assert!(snapshot.rows(query, None, &prefs, &[]).iter().any(|row| row.title == label), "{query}");
+            assert!(registry.rows(query, None, &prefs, &[]).is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_plugin_search() {
+        let installed = (0..64).map(|i| {
+            let mut plugin = example();
+            plugin.id = format!("test-{i}");
+            plugin
+        }).collect();
+        let registry = Registry { installed: Arc::new(installed), note: None };
+        let prefs = crate::settings::preferences::Preferences::default();
+        for query in ["wbtj", "missing"] {
+            let mut samples = Vec::new();
+            for _ in 0..101 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(registry.rows(query, None, &prefs, &[]));
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            println!("64 example plugins {query:?} median={}us p95={}us", samples[50], samples[95]);
+        }
+    }
+
+    #[test]
+    fn rejected_edits_and_failed_persistence_preserve_memory() {
         let mut registry = Registry {
-            installed: vec![plugin],
+            installed: Arc::new(vec![example()]),
             note: Some("test write blocked".into()),
         };
-        let original = serde_json::to_vec(&registry.installed).unwrap();
+        let snapshot = registry.search_snapshot();
+        assert!(registry.same_plugins(&snapshot));
+        assert!(!registry.same_plugins(&Registry::default()));
+        let original = serde_json::to_vec(registry.installed.as_ref()).unwrap();
         let rejected: Result<(), String> = registry.update(|next| {
             next.clear();
             Err("invalid edit".into())
         });
         assert_eq!(rejected.unwrap_err(), "invalid edit");
-        assert_eq!(serde_json::to_vec(&registry.installed).unwrap(), original);
+        assert_eq!(serde_json::to_vec(registry.installed.as_ref()).unwrap(), original);
         let failed = registry.update(|next| {
             next.clear();
             Ok(())
         });
         assert_eq!(failed.unwrap_err(), "test write blocked");
-        assert_eq!(serde_json::to_vec(&registry.installed).unwrap(), original);
+        assert!(registry.same_plugins(&snapshot));
+        assert_eq!(serde_json::to_vec(registry.installed.as_ref()).unwrap(), original);
     }
 }

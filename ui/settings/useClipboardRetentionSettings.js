@@ -14,6 +14,7 @@ export function useClipboardRetentionSettings(report) {
       retentionError.value = "";
     } catch (error) {
       retentionError.value = String(error);
+      report(error, true);
     }
   }
 

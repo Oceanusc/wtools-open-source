@@ -104,8 +104,26 @@ fn app_aliases(info: &shell::AppInfo) -> Vec<String> {
     aliases
 }
 
+// Keep the individual launch targets for pins, aliases and command settings.
+// Only search-result deduplication shares an identity with the System32 shim.
+fn builtin_executable(id: &str) -> Option<&'static str> {
+    match id {
+        "microsoft.windowsnotepad_8wekyb3d8bbwe!app" => Some("notepad.exe"),
+        "microsoft.windowscalculator_8wekyb3d8bbwe!app" => Some("calc.exe"),
+        "microsoft.paint_8wekyb3d8bbwe!app" => Some("mspaint.exe"),
+        _ => None,
+    }
+}
+
 fn app_identity(info: &shell::AppInfo) -> Option<String> {
     let id = info.id.as_deref().map(str::to_lowercase);
+    if let Some(package) = id.as_deref().filter(|id| builtin_executable(id).is_some()) {
+        let args = info.arguments.trim();
+        if !args.is_empty() {
+            return Some(launch_identity(info.link_target.as_deref().unwrap_or(package), args));
+        }
+        return id;
+    }
     if id.as_deref().is_some_and(|id| {
         id == "microsoft.windows.controlpanel"
             || id == "microsoft.windows.explorer"
@@ -245,7 +263,8 @@ pub fn load() -> (Vec<Entry>, Option<String>) {
         }
     }
 
-    if let Some(system) = platform::system() {
+    let system = platform::system();
+    if let Some(system) = &system {
         for (name, exe, alias) in [
             ("记事本", "notepad.exe", "notepad"),
             ("计算器", "calc.exe", "calculator"),
@@ -375,6 +394,11 @@ pub fn load() -> (Vec<Entry>, Option<String>) {
         }
     }
 
+    // Normalize after enumeration so the packaged target remains selectable
+    // when the user disables the EXE or searches by its package name.
+    if let Some(system) = &system {
+        normalize_builtin_apps(&mut entries, system);
+    }
     add_windows_settings(&mut entries);
 
     let mut warning = None;
@@ -401,4 +425,86 @@ pub fn load() -> (Vec<Entry>, Option<String>) {
     }
     entries.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
     (entries, warning)
+}
+
+fn normalize_builtin_apps(entries: &mut [Entry], system: &Path) {
+    // Windows Start Menu shortcuts for these consoles add /s. Match only
+    // their exact System32 launchers, never third-party files or other flags.
+    let consoles = ["compmgmt.msc", "eventvwr.msc", "perfmon.msc", "taskschd.msc"]
+        .map(|file| launch_identity(&system.join(file).to_string_lossy(), ""));
+    for entry in entries {
+        let Some(identity) = entry.app_identity.as_deref() else { continue };
+        if let Some(exe) = builtin_executable(identity) {
+            entry.app_identity = Some(launch_identity(&system.join(exe).to_string_lossy(), ""));
+        } else if let Some(base) = identity.strip_suffix("/s").or_else(|| identity.strip_suffix("/S")) {
+            if consoles.iter().any(|console| console == base) {
+                entry.app_identity = Some(base.to_owned());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{launcher::catalog::search, settings::preferences::Preferences};
+
+    #[test]
+    fn console_shortcuts_only_merge_known_system_paths_and_flags() {
+        let system = Path::new(r"C:\Windows\System32");
+        let mut entries = Vec::new();
+        for (path, args) in [
+            (r"C:\Windows\System32\compmgmt.msc", ""),
+            (r"c:\WINDOWS\system32\compmgmt.msc", "/s"),
+            (r"C:\Windows\System32\compmgmt.msc", "/s /computer:host"),
+            (r"D:\Other\compmgmt.msc", "/s"),
+        ] {
+            let mut entry = Entry::new("计算机管理".into(), path.into(), "app", vec![]);
+            entry.app_identity = app_launch_identity(path, args);
+            entries.push(entry);
+        }
+        normalize_builtin_apps(&mut entries, system);
+        assert_eq!(entries[0].app_identity, entries[1].app_identity);
+        assert_ne!(entries[0].app_identity, entries[2].app_identity);
+        assert_eq!(entries[3].app_identity, app_launch_identity(r"D:\Other\compmgmt.msc", "/s"));
+    }
+
+    #[test]
+    fn builtin_results_preserve_pins_aliases_and_distinct_shortcuts() {
+        let system = Path::new(r"C:\Windows\System32");
+        for (name, query, exe, id) in [
+            ("记事本", "jsb", "notepad.exe", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            ("计算器", "jsq", "calc.exe", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            ("画图", "ht", "mspaint.exe", "Microsoft.Paint_8wekyb3d8bbwe!App"),
+        ] {
+            let path = system.join(exe).to_string_lossy().into_owned();
+            let target = format!("shell:AppsFolder\\{id}");
+            let mut native = Entry::new(name.into(), path.clone(), "app", vec![]);
+            native.app_identity = Some(launch_identity(&path, ""));
+            let info = shell::AppInfo {
+                name: name.into(), id: Some(id.into()), link_target: None, arguments: String::new(),
+            };
+            let mut package = Entry::new(name.into(), target.clone(), "app", app_aliases(&info));
+            package.app_identity = app_identity(&info);
+            let with_args = shell::AppInfo { arguments: "notes.txt".into(), ..info };
+            assert_ne!(package.app_identity, app_identity(&with_args));
+            let mut entries = vec![native, package];
+            normalize_builtin_apps(&mut entries, system);
+            let mut prefs = Preferences::default();
+            let results = |entries: &[Entry], prefs: &Preferences, q: &str| {
+                search(entries, prefs, q, None).into_iter()
+                    .filter(|row| row.kind == "app").map(|row| row.key.unwrap()).collect::<Vec<_>>()
+            };
+            assert_eq!(results(&entries, &prefs, query).len(), 1);
+            assert_eq!(results(&entries, &prefs, "8wekyb3d8bbwe"), [target.clone()]);
+            prefs.pins.push(target.clone());
+            assert_eq!(results(&entries, &prefs, name), [target]);
+            for (file, args) in [(path.clone(), "notes.txt"), (format!(r"D:\Other\{exe}"), "")] {
+                let mut other = Entry::new(name.into(), file.clone(), "app", vec![]);
+                other.app_identity = app_launch_identity(&file, args);
+                entries.push(other);
+            }
+            assert_eq!(results(&entries, &prefs, query).len(), 3);
+        }
+    }
 }

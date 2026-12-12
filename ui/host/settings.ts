@@ -44,10 +44,9 @@ export interface AppearanceSnapshot {
   customColor: string;
   wallpaperOpacity: number;
   wallpaperBlur: number;
-  hasWallpaper: boolean;
-  wallpaperDataUrl: string | null;
-  hasAvatar: boolean;
-  avatarDataUrl: string | null;
+  // Omitted on unrelated writes, null when cleared.
+  wallpaperDataUrl?: string | null;
+  avatarDataUrl?: string | null;
 }
 
 export interface WakeConfig {

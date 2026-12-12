@@ -1,4 +1,5 @@
 mod windows;
+pub(crate) use windows::confirm_startup;
 
 use crate::platform;
 use reqwest::{blocking::Client, redirect::Policy, StatusCode};
@@ -6,12 +7,12 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fmt::Write,
-    io::{Cursor, Read},
+    fs::OpenOptions,
+    io::{Read, Seek, Write},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use zip::ZipArchive;
 
 const LATEST_RELEASE_API: &str =
@@ -88,7 +89,48 @@ fn fetch_update() -> Result<Option<(Release, Version)>, String> {
         .map(|version| (release, version)))
 }
 
-fn download_asset(release: &Release, name: &str) -> Result<Vec<u8>, String> {
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut digest = String::with_capacity(64);
+    for byte in bytes {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    digest
+}
+
+fn stream_checked(
+    mut input: impl Read,
+    mut output: impl Write,
+    size: u64,
+    mut progress: impl FnMut(u64),
+) -> Result<String, String> {
+    if size == 0 || size > MAX_PACKAGE_BYTES {
+        return Err("更新包大小无效".into());
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0;
+    let mut percent = 0;
+    loop {
+        let n = input.read(&mut buffer).map_err(|e| format!("无法读取更新包：{e}"))?;
+        if n == 0 { break; }
+        total += n as u64;
+        if total > size { return Err("更新包超过预期大小".into()); }
+        output.write_all(&buffer[..n]).map_err(|e| format!("无法保存更新包：{e}"))?;
+        hash.update(&buffer[..n]);
+        let next = total * 100 / size;
+        if next != percent {
+            percent = next;
+            progress(percent);
+        }
+    }
+    if total != size { return Err("更新包不完整，请重试".into()); }
+    Ok(hex_digest(&hash.finalize()))
+}
+
+fn download_asset(
+    release: &Release, name: &str, output: impl Write, status: &impl Fn(String),
+) -> Result<String, String> {
     let asset = release
         .assets
         .iter()
@@ -137,61 +179,53 @@ fn download_asset(release: &Release, name: &str) -> Result<Vec<u8>, String> {
         .send()
         .and_then(|response| response.error_for_status())
         .map_err(|error| format!("无法下载更新包：{}", error.without_url()))?;
-    let mut bytes = Vec::new();
-    response
-        .take(asset.size + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("无法读取更新包：{error}"))?;
-    if bytes.len() as u64 != asset.size || !sha256(&bytes).eq_ignore_ascii_case(digest) {
+    let hash = stream_checked(response, output, asset.size, |percent| {
+        status(format!("正在下载更新 {percent}%"));
+    })?;
+    status("正在校验更新包…".into());
+    if !hash.eq_ignore_ascii_case(digest) {
         return Err("更新包校验失败，请重试".into());
     }
-    Ok(bytes)
+    Ok(hash)
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    let mut hash = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(hash, "{byte:02x}").unwrap();
-    }
-    hash
-}
-
-fn portable_exe(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| "无法打开便携更新包")?;
-    let entry = zip
-        .by_name("wtools.exe")
-        .map_err(|_| "便携更新包缺少 wtools.exe")?;
-    if !entry.is_file() || entry.size() == 0 || entry.size() > MAX_PACKAGE_BYTES {
-        return Err("便携更新包中的 EXE 无效".into());
-    }
+fn portable_exe(input: impl Read + Seek, output: impl Write) -> Result<String, String> {
+    let mut zip = ZipArchive::new(input).map_err(|_| "无法打开便携更新包")?;
+    let mut entry = zip.by_name("wtools.exe").map_err(|_| "便携更新包缺少 wtools.exe")?;
     let size = entry.size();
-    let mut exe = Vec::new();
-    entry
-        .take(size + 1)
-        .read_to_end(&mut exe)
-        .map_err(|_| "无法解压便携更新包")?;
-    if exe.len() as u64 != size || !exe.starts_with(b"MZ") {
+    let mut magic = [0; 2];
+    if !entry.is_file() || size < 2 || size > MAX_PACKAGE_BYTES
+        || entry.read_exact(&mut magic).is_err() || magic != *b"MZ" {
         return Err("便携更新包中的 EXE 无效".into());
     }
-    Ok(exe)
+    stream_checked(magic.as_slice().chain(entry), output, size, |_| {})
 }
 
-fn prepare_install(version: &str) -> Result<(), String> {
+fn prepare_install(version: &str, app: &AppHandle) -> Result<(), String> {
     let (release, latest) = fetch_update()?.ok_or("已没有可安装的更新")?;
     if latest.to_string() != version {
         return Err("可用版本已变更，请重新检查更新".into());
     }
 
     let target = windows::Target::current()?;
-    let (filename, bytes) = if target.is_installed() {
-        let name = format!("WTools-{latest}-win-x64-setup.exe");
-        let bytes = download_asset(&release, &name)?;
-        (name, bytes)
-    } else {
-        let zip = download_asset(&release, "WTools-Everything-windows-x64.zip")?;
-        ("wtools.exe".into(), portable_exe(zip)?)
-    };
-    target.start_update(&filename, &bytes, &sha256(&bytes), version)
+    let installed = target.is_installed();
+    let name = if installed { format!("WTools-{latest}-win-x64-setup.exe") } else { "wtools.exe".into() };
+    let status = |message: String| { let _ = app.emit_to("main", "app-update-progress", message); };
+    target.start_update(&name, version, |output, archive| {
+        status("正在连接下载服务器…".into());
+        let hash = if installed {
+            download_asset(&release, &name, output, &status)?
+        } else {
+            let mut zip = OpenOptions::new().read(true).write(true).create_new(true)
+                .open(archive).map_err(|e| format!("无法创建更新压缩包：{e}"))?;
+            download_asset(&release, "WTools-Everything-windows-x64.zip", &mut zip, &status)?;
+            status("正在解压更新包…".into());
+            zip.rewind().map_err(|e| e.to_string())?;
+            portable_exe(zip, output)?
+        };
+        status("正在准备安装，即将重启…".into());
+        Ok(hash)
+    })
 }
 
 #[tauri::command]
@@ -207,7 +241,8 @@ pub(crate) async fn install_app_update(app: AppHandle, version: String) -> Resul
     if INSTALLING.swap(true, Ordering::AcqRel) {
         return Err("正在安装更新".into());
     }
-    let result = tauri::async_runtime::spawn_blocking(move || prepare_install(&version))
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || prepare_install(&version, &handle))
         .await
         .map_err(|_| "无法准备更新".to_owned())
         .and_then(|result| result);
@@ -226,4 +261,45 @@ pub(crate) async fn install_app_update(app: AppHandle, version: String) -> Resul
 #[tauri::command]
 pub(crate) fn open_app_update_page() -> Result<(), String> {
     platform::open(RELEASES_PAGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn streaming_download_checks_length_digest_and_progress() {
+        let data = vec![42; 200_000];
+        let mut progress = Vec::new();
+        let mut copy = Vec::new();
+        let hash = stream_checked(&data[..], &mut copy, data.len() as u64, |n| progress.push(n)).unwrap();
+        assert_eq!(copy, data);
+        assert_eq!(hash, hex_digest(&Sha256::digest(&data)));
+        assert_eq!(progress.last(), Some(&100));
+        assert!(progress.windows(2).all(|p| p[0] < p[1]));
+        for size in [0, 2, 4, MAX_PACKAGE_BYTES + 1] {
+            assert!(stream_checked(&b"abc"[..], std::io::sink(), size, |_| {}).is_err());
+        }
+    }
+
+    #[test]
+    fn extracts_only_valid_portable_executable() {
+        for (name, data, valid) in [
+            ("wtools.exe", "MZpayload", true),
+            ("wtools.exe", "invalid", false),
+            ("other.exe", "MZpayload", false),
+        ] {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+            let mut out = Vec::new();
+            let result = portable_exe(zip.finish().unwrap(), &mut out);
+            assert_eq!(result.is_ok(), valid);
+            if valid {
+                assert_eq!(out, data.as_bytes());
+                assert_eq!(result.unwrap(), hex_digest(&Sha256::digest(&out)));
+            }
+        }
+    }
 }

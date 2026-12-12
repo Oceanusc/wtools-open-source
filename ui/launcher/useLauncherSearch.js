@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref } from "vue";
-import { launcherHost } from "../host/launcher";
+import { launcherHost } from "../host/launcher.ts";
+import { releaseIconCache } from "../shared/appearance-adapter.js";
 
 const MAIN_PUSH_DELAY = 200;
 // The host accepts up to 24 indices per icon request.
@@ -27,6 +28,7 @@ export function useLauncherSearch({
   const icons = ref({});
   const mainPushGroups = ref([]);
   let requestId = 0;
+  const page = String(performance.timeOrigin);
   let appliedRequestId = 0;
   let pending = Promise.resolve();
   let iconLoad = { indices: [], running: false };
@@ -51,11 +53,12 @@ export function useLauncherSearch({
       return pending;
     }
     const args = {
+      page, requestId: request,
       query: query.value,
       history,
       historyFilter: history ? historyFilter.value : null,
     };
-    pending = pending.then(async () => {
+    pending = Promise.resolve().then(async () => {
       if (request !== requestId) return;
       try {
         const next = await launcherHost.search(args);
@@ -73,7 +76,13 @@ export function useLauncherSearch({
           requestMainPush(next.revision, canPush);
         }, canPush ? MAIN_PUSH_DELAY : 0);
       } catch (error) {
-        if (request === requestId) report(error, true);
+        if (request === requestId) {
+          iconLoad = { indices: [], running: false };
+          icons.value = {};
+          model.value = { ...model.value, rows: [], revision: undefined };
+          onResults(false);
+          report(error, true);
+        }
       } finally {
         if (request === requestId) historyLoading.value = false;
       }
@@ -92,6 +101,7 @@ export function useLauncherSearch({
   }
 
   function releaseCaches() {
+    releaseIconCache();
     suspended = true;
     requestId++;
     clearTimeout(mainPushTimer);

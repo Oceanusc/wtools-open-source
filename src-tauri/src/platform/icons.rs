@@ -6,7 +6,7 @@ use std::{
     mem::size_of,
     path::Path,
     ptr::null_mut,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 use windows::Win32::UI::{
     Controls::IImageList,
@@ -29,8 +29,84 @@ pub struct IconSource {
     url: String,
 }
 
-type IconCache = HashMap<String, Option<Vec<IconSource>>>;
-static CACHE: LazyLock<Mutex<IconCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type SharedIcon = Arc<OnceLock<Option<Vec<IconSource>>>>;
+
+#[derive(Default)]
+struct CacheEntry {
+    icon: SharedIcon,
+    used: u64,
+    bytes: Option<usize>,
+}
+
+#[derive(Default)]
+struct IconCache {
+    entries: HashMap<String, CacheEntry>,
+    clock: u64,
+    bytes: usize,
+}
+
+impl IconCache {
+    fn acquire(&mut self, path: &str) -> SharedIcon {
+        self.clock += 1;
+        if let Some(entry) = self.entries.get_mut(path) {
+            entry.used = self.clock;
+            return entry.icon.clone();
+        }
+        let entry = CacheEntry { used: self.clock, ..Default::default() };
+        let icon = entry.icon.clone();
+        self.entries.insert(path.to_owned(), entry);
+        icon
+    }
+
+    fn finish(&mut self, path: &str, icon: &SharedIcon, bytes: usize) {
+        let Some(entry) = self.entries.get_mut(path) else { return };
+        // A sleep or eviction may have replaced this request.
+        if !Arc::ptr_eq(&entry.icon, icon) || entry.bytes.is_some() { return; }
+        entry.bytes = Some(bytes);
+        self.bytes += bytes;
+        while self.entries.len() > 512 || self.bytes > 16 * 1024 * 1024 {
+            let oldest = self.entries.iter()
+                .filter(|(_, item)| item.bytes.is_some())
+                .min_by_key(|(_, item)| item.used)
+                .map(|(key, _)| key.clone());
+            let Some(key) = oldest else { break };
+            self.bytes -= self.entries.remove(&key).unwrap().bytes.unwrap();
+        }
+    }
+}
+
+static CACHE: LazyLock<Mutex<IconCache>> = LazyLock::new(Default::default);
+
+#[test]
+fn icon_cache_shares_requests_and_evicts_cold_entries() {
+    let mut cache = IconCache::default();
+    let a = cache.acquire("a");
+    assert!(Arc::ptr_eq(&a, &cache.acquire("a")));
+    cache.finish("a", &a, 1);
+    cache.finish("a", &a, 1);
+    for i in 0..511 {
+        let key = i.to_string();
+        let icon = cache.acquire(&key);
+        cache.finish(&key, &icon, 1);
+    }
+    cache.acquire("a");
+    let b = cache.acquire("b");
+    cache.finish("b", &b, 1);
+    assert_eq!(cache.bytes, 512);
+    assert!(!cache.entries.contains_key("0"));
+    assert!(cache.entries.contains_key("a"));
+    let large = cache.acquire("large");
+    cache.finish("large", &large, 16 * 1024 * 1024);
+    assert_eq!(cache.entries.len(), 1);
+    cache.acquire("a");
+    cache.finish("a", &a, 42);
+    assert_eq!(cache.bytes, 16 * 1024 * 1024);
+}
+
+pub(crate) fn release_cache() {
+    let cached = std::mem::take(&mut *CACHE.lock().unwrap());
+    drop(cached);
+}
 
 pub fn file_icon(path: &str) -> Option<String> {
     let sources = sources(path)?;
@@ -39,10 +115,16 @@ pub fn file_icon(path: &str) -> Option<String> {
 }
 
 pub fn sources(path: &str) -> Option<Vec<IconSource>> {
-    if let Some(icon) = CACHE.lock().unwrap().get(path) {
-        return icon.clone();
-    }
-    let icon = if path.starts_with("shell:") {
+    let slot = CACHE.lock().unwrap().acquire(path);
+    if let Some(icon) = slot.get() { return icon.clone(); }
+    let icon = slot.get_or_init(|| extract_icon(path));
+    let bytes = path.len() + icon.iter().flatten().map(|s| s.url.len()).sum::<usize>();
+    CACHE.lock().unwrap().finish(path, &slot, bytes);
+    icon.clone()
+}
+
+fn extract_icon(path: &str) -> Option<Vec<IconSource>> {
+    if path.starts_with("shell:") {
         shell::with_id_list(path, |id| unsafe {
             shell_icon(id.cast(), SHGFI_PIDL)
         })
@@ -50,13 +132,7 @@ pub fn sources(path: &str) -> Option<Vec<IconSource>> {
         .flatten()
     } else {
         local_file_icon(path)
-    };
-    let mut cache = CACHE.lock().unwrap();
-    if cache.len() >= 512 {
-        cache.clear();
     }
-    cache.insert(path.to_owned(), icon.clone());
-    icon
 }
 
 fn local_file_icon(path: &str) -> Option<Vec<IconSource>> {

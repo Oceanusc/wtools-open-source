@@ -147,7 +147,7 @@ pub fn start(app: AppHandle) {
 
 #[derive(Default)]
 pub(crate) struct CatalogState {
-    entries: Vec<catalog::Entry>,
+    entries: Arc<[catalog::Entry]>,
     loading: bool,
     refreshing: bool,
     refresh_pending: bool,
@@ -156,6 +156,10 @@ pub(crate) struct CatalogState {
 }
 
 impl CatalogState {
+    pub(crate) fn snapshot(&self) -> Arc<[catalog::Entry]> {
+        Arc::clone(&self.entries)
+    }
+
     pub(crate) fn entries(&self) -> &[catalog::Entry] {
         &self.entries
     }
@@ -201,8 +205,11 @@ pub(crate) fn refresh_catalog(app: &AppHandle, reason: CatalogRefresh) {
             let state = app.state::<Mutex<Session>>();
             let mut session = state.lock().unwrap();
             let index = &mut session.catalog;
-            let notify = index.loading || index.entries != entries || index.note != note;
-            index.entries = entries;
+            let changed = index.entries.as_ref() != entries.as_slice();
+            let notify = index.loading || changed || index.note != note;
+            if changed {
+                index.entries = entries.into();
+            }
             index.note = note;
             index.loading = false;
             let pending = std::mem::take(&mut index.refresh_pending);

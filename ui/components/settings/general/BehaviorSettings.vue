@@ -51,7 +51,7 @@ const autoBackToSearchOptions = [
     <div class="setting-item">
       <div class="setting-label">
         <span>隐藏主窗口后节省模式</span>
-        <span class="setting-desc">主窗口隐藏后释放临时搜索缓存以降低内存占用</span>
+        <span class="setting-desc">隐藏后释放搜索和图标缓存，并在支持的 WebView2 上降低主窗口内存占用目标</span>
       </div>
       <div class="setting-control">
         <input v-model="general.mainWindowSleep" type="checkbox" aria-label="隐藏主窗口后节省模式"
