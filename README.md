@@ -2,7 +2,7 @@
 
 WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称、拼音或首字母查找应用和系统设置，通过 Everything 搜索本地文件，还提供剪贴板历史、超级面板和独立的 Web 插件窗口。
 
-当前源码版本为 **0.8.7**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
+当前源码版本为 **0.8.8**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
 
 使用问题和功能建议可提交到 [GitHub Issues](https://github.com/Oceanusc/wtools-open-source/issues)。
 
@@ -124,7 +124,7 @@ Windows CI 在推送 `main` 或发起 Pull Request 后运行命令检查、前�
 
 各窗口的页面入口位于 `ui/windows/`。主启动器、悬浮球、超级面板、本地搜索和备忘提醒各有一个目录，存放各自的 HTML、启动脚本和页面专用样式。通用样式位于 `ui/shared/styles.css`。`vite.config.js` 声明构建入口，`src-tauri/tauri.conf.json` 指定窗口 URL，备忘提醒的 URL 由 Rust 创建窗口时指定。
 
-前端启动器的搜索、窗口、剪贴板与行为逻辑位于 `ui/launcher/`，设置状态和保存队列位于 `ui/settings/`。设置组件在 `ui/components/settings/` 下按 `general/`、`commands/`、`services/`、`plugins/` 和 `common/` 分组。Rust 设置模块分别由 `settings/config.rs`、`integrations.rs`、`shortcuts.rs`、`data.rs`、`debug.rs` 和 `http_service.rs` 处理配置模型、集成配置、快捷键、后台统计、日志和 HTTP 服务。任务调度、Cron 解析和指令执行在 `settings/tasks/`，插件宿主权限检查在 `plugins/permissions.rs`。
+前端启动器的搜索、窗口、剪贴板与行为逻辑位于 `ui/launcher/`，本地文件搜索的预览队列位于 `ui/local-search/`，设置状态和保存队列位于 `ui/settings/`。设置组件在 `ui/components/settings/` 下按 `general/`、`commands/`、`services/`、`plugins/` 和 `common/` 分组。Rust 设置模块分别由 `settings/config.rs`、`integrations.rs`、`shortcuts.rs`、`data.rs`、`debug.rs` 和 `http_service.rs` 处理配置模型、集成配置、快捷键、后台统计、日志和 HTTP 服务。任务调度、Cron 解析和指令执行在 `settings/tasks/`，插件宿主权限检查在 `plugins/permissions.rs`。
 
 前端通过 `ui/host/` 调用宿主，静态资源位于 `ui/assets/`，公共交互与主题代码位于 `ui/shared/`。插件注册表、搜索与快捷键、启停命令分别在 `plugins/registry.rs`、`plugins/search.rs` 和 `plugins/commands.rs`，由 `plugins/mod.rs` 声明和导出。主界面的指令处理和键盘交互在 `ui/launcher/useLauncherActions.js` 与 `createLauncherKeyboard.js`，设置状态由 `ui/settings/useLauncherSettings.js` 按外观、通用、启动、剪贴板和更新分组。设置与指令管理 IPC 契约集中在 `ui/host/settings.ts` 和 `commands.ts`，设置菜单与搜索栏信息统一在 `ui/components/settings/views.js`。插件索引修改统一通过 `Registry::update` 先写盘再更新内存。
 

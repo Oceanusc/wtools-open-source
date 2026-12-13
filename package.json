@@ -1,13 +1,13 @@
 {
   "name": "wtools-ui",
   "private": true,
-  "version": "0.8.7",
+  "version": "0.8.8",
   "type": "module",
   "packageManager": "pnpm@11.10.0",
   "scripts": {
     "build": "vite build",
     "typecheck": "vue-tsc --noEmit",
-    "test": "node --test ui/settings/*.test.js ui/launcher/*.test.js"
+    "test": "node --test \"ui/**/*.test.js\""
   },
   "dependencies": {
     "vue": "^3.5.21",

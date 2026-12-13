@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { launcherHost } from "../host/launcher.ts";
 import { releaseIconCache } from "../shared/appearance-adapter.js";
 
@@ -15,7 +15,8 @@ export function useLauncherSearch({
   const historyFilter = ref(/** @type {import("../host/launcher").HistoryFilter} */ ("all"));
   const historyLoading = ref(false);
   /** @type {import("vue").Ref<SearchModel>} */
-  const model = ref({
+  // Host responses are replaced as a whole, including their read-only rows.
+  const model = shallowRef({
     rows: [],
     input: null,
     total: 0,
@@ -103,13 +104,14 @@ export function useLauncherSearch({
   function releaseCaches() {
     releaseIconCache();
     suspended = true;
+    historyLoading.value = false;
     requestId++;
     clearTimeout(mainPushTimer);
     mainPushRevision = null;
     mainPushGroups.value = [];
     iconLoad = { indices: [], running: false };
     icons.value = {};
-    model.value = { ...model.value, rows: [] };
+    model.value = { ...model.value, rows: [], revision: undefined };
   }
 
   /**
@@ -136,6 +138,7 @@ export function useLauncherSearch({
     const load = iconLoad;
     const revision = model.value.revision;
     if (!load || revision == null) return;
+    const isCurrent = () => load === iconLoad && requestId === appliedRequestId;
     load.indices = indices;
     if (load.running) return;
 
@@ -143,7 +146,7 @@ export function useLauncherSearch({
     load.running = true;
     let retried = false;
     try {
-      while (load === iconLoad) {
+      while (isCurrent()) {
         const batch = load.indices.filter((index) => !Object.hasOwn(icons.value, index))
           .slice(0, ROW_ICON_BATCH_SIZE);
         if (!batch.length) return;
@@ -152,13 +155,12 @@ export function useLauncherSearch({
           result = new Map(await launcherHost.rowIcons({ revision, indices: batch }));
           retried = false;
         } catch {
-          if (retried || load !== iconLoad || requestId !== appliedRequestId) return;
+          if (retried || !isCurrent()) return;
           retried = true;
           await new Promise(resolve => setTimeout(resolve, 150));
-          if (requestId !== appliedRequestId) return;
           continue;
         }
-        if (load !== iconLoad) return;
+        if (!isCurrent()) return;
         for (const index of batch) icons.value[index] = result.get(index) ?? null;
       }
     } finally {

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, s
 import { localSearchHost, type FileAction, type FileCategory, type FileMatch, type FileOrder, type FilePage, type FilePreview } from "../host/localSearch";
 import searchIcon from "../assets/local-search.png";
 import MenuActionIcon from "./MenuActionIcon.vue";
-import { createPreviewQueue } from "../launcher/previewQueue";
+import { createPreviewQueue } from "../local-search/previewQueue";
 
 const categories: [FileCategory, string][] = [
   ["all", "全部"], ["folders", "文件夹"], ["files", "文件"],

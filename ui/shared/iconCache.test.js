@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyzeImage, releaseIconCache } from "../shared/appearance-adapter.js";
+import { analyzeImage, releaseIconCache } from "./appearance-adapter.js";
 
 test("shares decoding, retries errors, retains hot icons and releases cached work", async (t) => {
   const calls = new Map();

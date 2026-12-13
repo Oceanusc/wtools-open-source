@@ -42,7 +42,15 @@ test("new searches bypass pending work, discard stale results and recover from f
   jobs[0].resolve({ rows: ["stale"], revision: 1 });
   await old;
   assert.deepEqual(search.rows.value, ["latest"]);
+  // A new query invalidates the visible rows before its response arrives.
+  const icons = Promise.withResolvers();
+  const calls = t.mock.method(launcherHost, "rowIcons", () => icons.promise);
+  const loading = search.loadIcons(Array.from({ length: 25 }, (_, i) => i));
   const failed = search.refresh();
+  icons.resolve([[0, []]]);
+  await loading;
+  assert.equal(calls.mock.callCount(), 1);
+  assert.deepEqual(search.icons.value, {});
   await Promise.resolve();
   jobs[2].reject("failed");
   await failed;
