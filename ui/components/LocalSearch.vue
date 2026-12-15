@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, s
 import { localSearchHost, type FileAction, type FileCategory, type FileMatch, type FileOrder, type FilePage, type FilePreview } from "../host/localSearch";
 import searchIcon from "../assets/local-search.png";
 import MenuActionIcon from "./MenuActionIcon.vue";
+import IndexProgress from "./IndexProgress.vue";
 import { createPreviewQueue } from "../local-search/previewQueue";
 
 const categories: [FileCategory, string][] = [
@@ -18,7 +19,8 @@ const orders: [FileOrder, string][] = [
 const rowHeight = 52;
 const overscan = 6;
 const preload = 12;
-const indexWaitMs = 120_000;
+const requestTimeoutMs = 120_000;
+const pollDelayMs = { starting: 300, indexing: 2000, unresponsive: 5000, indexed: 0, queryTimeout: 2000 };
 const query = ref("");
 const drive = ref("");
 const drives = ref<string[]>([]);
@@ -27,7 +29,9 @@ const order = ref<FileOrder>("modifiedNewest");
 const rows = shallowReactive<FileMatch[]>([]);
 const rowPaths = new Set<string>();
 const total = ref(0);
-const driveEmpty = ref(false);
+const canIndexDrive = ref(false);
+const suggestNtfs = ref(false);
+const indexPhase = ref<Exclude<FilePage["status"], "ready"> | "drive" | null>(null);
 const hasMore = ref(false);
 const selected = shallowRef<FileMatch | null>(null);
 const input = ref<HTMLInputElement | null>(null);
@@ -38,6 +42,7 @@ const busy = ref(false);
 const loadingMore = ref(false);
 const loadError = ref("");
 const updatingIndex = ref(false);
+const progress = computed(() => updatingIndex.value ? "setup" : indexPhase.value);
 const openingIndexSettings = ref(false);
 const notice = ref("");
 const waitingForDrive = ref("");
@@ -57,18 +62,19 @@ const number = new Intl.NumberFormat("zh-CN");
 const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" });
 let request = 0;
+let queryTimeouts = 0;
 let nextPage = 0;
 const previews = createPreviewQueue(localSearchHost.preview);
 let timer: ReturnType<typeof setTimeout> | undefined;
-let indexWaitTimer: ReturnType<typeof setTimeout> | undefined;
+let requestTimer: ReturnType<typeof setTimeout> | undefined;
 let listObserver: ResizeObserver | undefined;
 let refreshAfterSettings = false;
 let searchAfterIndex = false;
 let unmounted = false;
 
-function queryPage(page: number) {
+function queryPage(page: number, indexOnly = false) {
   return localSearchHost.query({
-    query: query.value, drive: drive.value || null, category: category.value, order: order.value, page,
+    query: query.value, drive: drive.value || null, category: category.value, order: order.value, page, indexOnly,
   });
 }
 
@@ -92,7 +98,10 @@ async function loadMore() {
   try {
     const next = await queryPage(nextPage);
     if (token !== request) return;
-    if (next.status !== "ready") throw new Error(engineNotice(next.status));
+    if (next.status !== "ready") {
+      search();
+      return;
+    }
     appendResults(next);
     selected.value ??= rows[0] ?? null;
   } catch (error) {
@@ -106,13 +115,18 @@ watch(shouldLoadMore, (ready) => {
   if (ready) loadMore();
 });
 
-function engineNotice(status: "starting" | "indexing") {
-  return status === "starting" ? "Everything 正在启动…" : "Everything 正在建立索引…";
-}
-
 function clearSearchTimers() {
   clearTimeout(timer);
-  clearTimeout(indexWaitTimer);
+  clearTimeout(requestTimer);
+}
+
+function stopWaiting(message: string) {
+  clearSearchTimers();
+  request++;
+  busy.value = false;
+  indexPhase.value = null;
+  waitingForDrive.value = "";
+  notice.value = message;
 }
 
 function resetResults() {
@@ -122,7 +136,10 @@ function resetResults() {
   rows.length = 0;
   rowPaths.clear();
   total.value = 0;
-  driveEmpty.value = false;
+  canIndexDrive.value = false;
+  suggestNtfs.value = false;
+  if (indexPhase.value === "drive" || indexPhase.value === "queryTimeout") indexPhase.value = null;
+  queryTimeouts = 0;
   hasMore.value = false;
   nextPage = 0;
   selected.value = null;
@@ -143,41 +160,48 @@ function search(indexNotice = "", delay = 0) {
   const previous = selected.value?.path;
   resetResults();
   notice.value = indexNotice;
-  if (delay) timer = setTimeout(() => startQuery(token, previous, indexNotice), delay);
-  else startQuery(token, previous, indexNotice);
+  if (delay) timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice), delay);
+  else void fetchFirstPage(token, previous, indexNotice);
 }
 
-function startQuery(token: number, previous: string | undefined, indexNotice: string) {
-  indexWaitTimer = setTimeout(() => {
-    request++;
-    clearTimeout(timer);
-    busy.value = false;
-    if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
-    notice.value = "等待索引超时。可点击「搜索」重试，或在「索引设置」中检查扫描范围。";
-  }, indexWaitMs);
-  void fetchFirstPage(token, previous, indexNotice);
-}
-
-async function fetchFirstPage(token: number, previous: string | undefined, indexNotice: string) {
+async function fetchFirstPage(token: number, previous: string | undefined, indexNotice: string, emptySince = 0) {
+  // Bound each host call, not the total duration of a responsive index build.
+  requestTimer = setTimeout(() => stopWaiting("搜索请求未返回，请点击「搜索」重试。"), requestTimeoutMs);
   try {
-    const next = await queryPage(0);
+    const phase = indexPhase.value;
+    const next = await queryPage(0, phase === "starting" || phase === "indexing" || phase === "unresponsive");
     if (token !== request) return;
-    driveEmpty.value = next.driveEmpty;
-    if (next.status !== "ready" || (next.driveEmpty && drive.value === waitingForDrive.value)) {
-      notice.value = next.status !== "ready" ? engineNotice(next.status) : `正在等待 ${drive.value}: 盘的索引结果…`;
-      timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice), 1000);
+    clearTimeout(requestTimer);
+    if (next.status !== "ready") {
+      if (next.status === "queryTimeout" && ++queryTimeouts > 2) {
+        stopWaiting("索引已加载，但查询多次超时。请缩小搜索范围后重试。");
+        return;
+      }
+      indexPhase.value = next.status;
+      timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice), pollDelayMs[next.status]);
       return;
     }
-    clearTimeout(indexWaitTimer);
+    queryTimeouts = 0;
+    if (next.driveEmpty && drive.value === waitingForDrive.value) {
+      // A loaded database can still be empty, for example on a newly formatted drive.
+      const since = emptySince || Date.now();
+      if (Date.now() - since < requestTimeoutMs) {
+        indexPhase.value = "drive";
+        timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice, since), 2000);
+        return;
+      }
+      indexNotice = `索引已加载，${drive.value}: 盘仍无结果。请在「索引设置」中检查范围。`;
+    }
+    canIndexDrive.value = next.canIndexDrive;
+    suggestNtfs.value = next.suggestNtfs;
+    indexPhase.value = null;
     if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
     appendResults(next);
     selected.value = rows.find((row) => row.path === previous) || rows[0] || null;
-    notice.value = indexNotice || (next.driveEmpty ? `索引中暂无 ${drive.value}: 盘的文件。` : "");
+    notice.value = indexNotice || (next.driveEmpty ? `索引中暂无 ${drive.value}: 盘的文件，可在「索引设置」中检查范围。` : "");
   } catch (error) {
     if (token !== request) return;
-    clearTimeout(indexWaitTimer);
-    if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
-    notice.value = String(error);
+    stopWaiting(String(error));
   } finally {
     if (token === request) busy.value = false;
   }
@@ -293,7 +317,10 @@ async function indexSelectedDrive() {
     updatingIndex.value = false;
   }
   if (unmounted) return;
-  if (added) waitingForDrive.value = letter;
+  if (added) {
+    waitingForDrive.value = letter;
+    indexPhase.value = "starting";
+  }
   if (added === false) indexNotice = `${letter}: 盘已在索引设置中。若索引仍在建立，请稍后再次搜索。`;
   if (added || searchAfterIndex) search(indexNotice);
   else notice.value = indexNotice;
@@ -356,7 +383,7 @@ onBeforeUnmount(() => {
       </nav>
 
       <section class="results" aria-label="文件搜索结果" :aria-busy="busy || loadingMore">
-        <p v-if="notice && rows.length" class="results-notice" role="status">{{ notice }}</p>
+        <p v-if="notice && (rows.length || progress)" class="results-notice" role="status">{{ notice }}</p>
         <div ref="list" class="results-scroll" :tabindex="rows.length ? 0 : -1" @scroll.passive="onListScroll"
           @keydown.up.self.prevent="moveSelection(firstVisible)" @keydown.down.self.prevent="moveSelection(firstVisible)">
           <table v-if="rows.length" :style="{ '--result-row-height': `${rowHeight}px` }"
@@ -387,10 +414,16 @@ onBeforeUnmount(() => {
               </tr>
             </tbody>
           </table>
+          <IndexProgress v-else-if="progress" :phase="progress" :drive="drive"
+            @stop="stopWaiting('已停止等待。点击「搜索」可再次查询。')" />
           <div v-else class="empty-results">
-            <p role="status">{{ updatingIndex ? "正在更新索引设置…" : busy || loadingMore ? "正在搜索…" : notice || loadError || "没有匹配结果" }}</p>
-            <button v-if="driveEmpty && !busy && !updatingIndex && drive !== waitingForDrive" type="button"
-              class="control" @click="indexSelectedDrive">将 {{ drive }}: 盘加入索引</button>
+            <p role="status">{{ busy || loadingMore ? "正在搜索…" : notice || loadError || "没有匹配结果" }}</p>
+            <template v-if="suggestNtfs && !busy">
+              <p>请在「索引 → NTFS」中检查 {{ drive }}: 盘。若服务未启用，可在「常规」中启用 Everything 服务（需管理员授权）。</p>
+              <button class="search-submit" type="button" :disabled="openingIndexSettings" @click="indexSettings">设置 NTFS 快速索引</button>
+            </template>
+            <button v-if="canIndexDrive && !busy && !updatingIndex && drive !== waitingForDrive" type="button"
+              class="control" @click="indexSelectedDrive">{{ suggestNtfs ? "按文件夹扫描整盘（较慢）" : `将 ${drive}: 盘加入索引` }}</button>
           </div>
         </div>
       </section>
@@ -420,7 +453,7 @@ onBeforeUnmount(() => {
         <span v-if="loadError && rows.length" class="load-error" role="status">{{ loadError }}</span>
         <span v-else-if="loadingMore" role="status">正在加载更多…</span>
         <button v-if="loadError" class="control" type="button" :disabled="busy || updatingIndex" @click="loadMore">重试</button>
-        <span class="result-count" aria-live="polite">共 {{ number.format(total) }} 条结果</span>
+        <span v-if="!progress" class="result-count" aria-live="polite">共 {{ number.format(total) }} 条结果</span>
       </div>
     </footer>
 
@@ -484,6 +517,7 @@ onBeforeUnmount(() => {
 .file-mark { flex: none; width: 17px; height: 22px; border: 1px solid var(--accent); border-radius: 4px 6px 4px 4px; background: var(--active); }
 .file-mark.folder { width: 21px; height: 17px; border-color: #be872d; border-radius: 3px; background: #f3c974; }
 .empty-results, .results-notice { margin: 0; padding: 26px 16px; text-align: center; color: var(--muted); }
+.empty-results button { margin: 4px; min-height: 36px; }
 .results-notice { padding: 10px; }
 .preview { overflow: auto; min-width: 0; padding: 14px; border-left: 1px solid var(--line); background: var(--canvas); overflow-wrap: anywhere; }
 .preview h2 { margin: 0 0 14px; font-size: 13px; color: var(--accent); }

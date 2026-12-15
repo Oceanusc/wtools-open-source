@@ -18,8 +18,10 @@ export interface FilePage {
   rows: FileMatch[];
   total: number;
   pageSize: number;
-  status: "starting" | "indexing" | "ready";
+  status: "starting" | "indexing" | "unresponsive" | "indexed" | "queryTimeout" | "ready";
   driveEmpty: boolean;
+  suggestNtfs: boolean;
+  canIndexDrive: boolean;
 }
 
 export type FilePreview =
@@ -33,6 +35,7 @@ interface FileQuery {
   category: FileCategory;
   order: FileOrder;
   page: number;
+  indexOnly: boolean;
 }
 
 export const localSearchHost = {

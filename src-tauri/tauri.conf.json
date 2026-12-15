@@ -1,10 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "WTools",
-  "version": "0.8.12",
+  "version": "0.8.9",
   "identifier": "local.wtools.launcher",
   "build": {
     "beforeBuildCommand": "pnpm run build",
+    "beforeBundleCommand": "pwsh -NoProfile -NonInteractive -Command Expand-Archive -LiteralPath src-tauri/resources/Everything-1.4.1.1032.x64.zip -DestinationPath src-tauri/target/everything-service -Force -ErrorAction Stop",
     "frontendDist": "../ui-dist"
   },
   "app": {
@@ -93,6 +94,7 @@
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",
+        "installerHooks": "everything-service.nsh",
         "installMode": "both",
         "languages": [
           "SimpChinese"

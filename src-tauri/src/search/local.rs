@@ -54,10 +54,13 @@ pub(crate) async fn local_search_query(
     category: everything::Category,
     order: everything::Order,
     page: u32,
+    index_only: Option<bool>,
 ) -> Result<everything::FilePage, String> {
-    tauri::async_runtime::spawn_blocking(move || everything::search(&query, drive, category, order, page))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        everything::search(&query, drive, category, order, page, index_only.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

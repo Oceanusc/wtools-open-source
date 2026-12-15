@@ -2,14 +2,14 @@
 
 WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称、拼音或首字母查找应用和系统设置，通过 Everything 搜索本地文件，还提供剪贴板历史、超级面板和独立的 Web 插件窗口。
 
-当前源码版本为 **0.8.12**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
+当前源码版本为 **0.8.9**。界面使用 Vue 3 和 Vite，宿主使用 Rust、Tauri 2 和 Microsoft Edge WebView2。
 
 使用问题和功能建议可提交到 [GitHub Issues](https://github.com/Oceanusc/wtools-open-source/issues)。
 
 ## 下载与快速开始
 
 1. 在 Windows x64 上安装 Microsoft Edge WebView2 Runtime，并从发布页下载便携 ZIP（`WTools-Everything-windows-x64.zip`）或 NSIS 安装包。若发布页暂无安装包，可按下文[从源码构建](#从源码构建)。[GitHub Releases](https://github.com/Oceanusc/wtools-open-source/releases)
-2. 使用便携版时，完整解压后运行 `wtools.exe`。使用安装版时，按安装程序提示完成安装，再启动 WTools。
+2. 使用便携版时，完整解压后运行 `wtools.exe`。安装版选择「所有用户」并授权后，若系统没有 Everything 服务，安装程序会一并安装该服务以加快 NTFS 整盘索引。「仅当前用户」和便携版只复用已有服务。
 3. 按 **Alt+Space** 呼出启动器。默认组合键被占用时，WTools 会依次尝试 **Ctrl+Alt+Space** 和 **Ctrl+Alt+J**，也可以左键单击系统托盘图标。
 4. 输入名称或关键词，用方向键选择结果，按 **Enter** 打开。点击搜索框右上角的图标进入「设置中心」。切换到其他应用时，启动器会自动收起。再次呼出时，可继续停留在原页面，也可在「通用设置 → 行为」设置隐藏多久后自动返回搜索。
 
@@ -19,7 +19,7 @@ WTools 是 Windows x64 桌面启动器与 Web 插件宿主。它可以用名称�
 | --- | --- |
 | 搜索与启动 | 输入「记事本」、`jishiben` 或 `jsb`，或搜索「夜间模式」「锁屏」等 Windows 入口。输入 `=2*(3+4)` 后按 Enter 可复制计算结果。搜索尚未完成时按 Enter，会等待本次结果并执行一次。继续输入、切换页面或收起启动器会取消等待。 |
 | 自定义命令 | 在「设置中心 → 本地启动」添加文件、目录、程序或 HTTP(S) 网址。在「所有指令」管理别名、启停状态和快捷键。 |
-| 本地文件搜索 | 搜索「本地搜索」打开独立窗口，按盘符或文件类型筛选、排序和预览。文件预览失败或超时后，可点击「重试预览」。WTools 优先复用已运行的 Everything。由 WTools 启动的内置引擎不显示托盘图标，关闭搜索窗口或退出 WTools 时会自动退出并保留索引。内置引擎首次默认索引本地桌面、下载、文档等常用目录，可在「索引设置」中添加磁盘或目录。 |
+| 本地文件搜索 | 搜索「本地搜索」打开独立窗口，按盘符或文件类型筛选、排序和预览。文件预览失败或超时后，可点击「重试预览」。WTools 优先连接正在运行的 Everything，其次后台启动已安装版，找不到时使用内置版。内置版在服务运行时默认索引固定 NTFS 磁盘，无服务时默认扫描桌面、下载、文档等常用目录。圆环显示当前步骤和等待时间，索引就绪后自动搜索。 |
 | 剪贴板 | 在启动器按 **Ctrl+V** 粘贴文本、图片或文件，查看相应操作。搜索「剪贴板」可打开历史，按类型筛选、收藏、复制或粘贴回原窗口。图片靠近可视区域时加载缩略图，长文本和文件列表可点击「展开」查看更多内容。 |
 | 超级面板 | 在「通用设置 → 超级面板」开启鼠标触发。未启用鼠标触发时，首次打开面板才会创建窗口。面板显示固定项，也会根据剪贴板和前台窗口提供可用操作。 |
 | 唤醒方式 | 在「通用设置」修改呼出快捷键，支持组合键和双击修饰键。在「唤醒与托盘」设置悬浮球、全屏热键和唤醒黑名单。右键悬浮球可打开设置、隐藏悬浮球、重启或退出。 |
@@ -120,7 +120,7 @@ cargo test --release --locked --target x86_64-pc-windows-msvc --manifest-path .\
 | 生成 NSIS 安装包和便携 ZIP | `./scripts/package-windows.ps1`（PowerShell 7，需先安装依赖） |
 | 从已有 release EXE 生成便携 ZIP | `./scripts/package-everything.ps1`（PowerShell 7） |
 
-打包后的文件位于 `dist/`，包括 `WTools-<版本>-win-x64-setup.exe` 和 `WTools-Everything-windows-x64.zip`。打包脚本使用锁定的 Tauri CLI 版本构建前端和 release EXE。
+打包后的文件位于 `dist/`，包括 `WTools-<版本>-win-x64-setup.exe` 和 `WTools-Everything-windows-x64.zip`。打包脚本使用锁定的 Tauri CLI 版本构建前端和 release EXE。Tauri 在打包前从内置压缩包提取服务程序到 `src-tauri/target/everything-service/`，供 `src-tauri/everything-service.nsh` 使用。
 
 Windows CI 在推送 `main` 或发起 Pull Request 后运行命令检查、前端类型检查与构建、Cargo 测试，再使用同一脚本打包。可在对应的 Actions 运行页面下载安装包、便携 ZIP 和 `WTools-Windows-x64` 主程序构建产物。[Windows CI](.github/workflows/windows.yml)
 

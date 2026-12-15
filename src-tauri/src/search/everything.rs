@@ -1,6 +1,8 @@
+mod installed;
+
 use crate::platform;
 use everything_ipc::{
-    wm::{RequestFlags, Sort},
+    wm::{IpcError, RequestFlags, Sort},
     IpcWindow,
 };
 use serde::{Deserialize, Serialize};
@@ -10,13 +12,13 @@ use std::{
     os::windows::io::AsRawHandle,
     path::{Component, Path, PathBuf, Prefix},
     process::{Child, Command},
-    sync::{atomic::{AtomicBool, Ordering}, Mutex},
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex},
     thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
-    Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_DIRECTORY},
+    Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, FILE_ATTRIBUTE_DIRECTORY},
     System::Threading::WaitForSingleObject,
     UI::{
         Shell::{
@@ -37,16 +39,21 @@ const PAGE_SIZE: u32 = 60;
 const QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
+static WINDOW_SESSION: AtomicUsize = AtomicUsize::new(0);
 static OWNED_ENGINE: Mutex<Option<OwnedEngine>> = Mutex::new(None);
+// Track only the startup of a desktop installation. Never stop it or change its settings.
+static INSTALLED_START: Mutex<Option<(Child, Instant)>> = Mutex::new(None);
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 const EVERYTHING_IPC_EXIT: usize = 4;
+const EVERYTHING_IPC_IS_NTFS_DRIVE_INDEXED: usize = 400;
 const EVERYTHING_IPC_IS_DB_LOADED: usize = 401;
 const EVERYTHING_TRAY_OPTIONS: usize = 40005;
 
 struct OwnedEngine {
     child: Child,
     starting: Option<Instant>,
+    ntfs: bool,
 }
 
 impl OwnedEngine {
@@ -72,6 +79,7 @@ impl OwnedEngine {
 
 pub(super) fn window_opening() {
     WINDOW_OPEN.store(true, Ordering::Release);
+    WINDOW_SESSION.fetch_add(1, Ordering::AcqRel);
 }
 
 fn ensure_open() -> Result<(), String> {
@@ -79,23 +87,36 @@ fn ensure_open() -> Result<(), String> {
 }
 
 pub(crate) fn window_closed() {
+    let session = WINDOW_SESSION.load(Ordering::Acquire);
     WINDOW_OPEN.store(false, Ordering::Release);
-    tauri::async_runtime::spawn_blocking(stop_if_closed);
+    tauri::async_runtime::spawn_blocking(move || stop_if_closed(Some(session)));
 }
 
 pub(crate) fn shutdown() {
     WINDOW_OPEN.store(false, Ordering::Release);
     // The runtime may stop background tasks as soon as the exit callback returns.
-    stop_if_closed();
+    stop_if_closed(None);
 }
 
-fn stop_if_closed() {
-    let mut owned = OWNED_ENGINE.lock().unwrap();
-    let Some(process) = owned.as_ref() else { return };
+fn stop_if_closed(session: Option<usize>) {
     // Closing immediately after launch can precede creation of the IPC window.
     let deadline = Instant::now() + START_TIMEOUT;
-    while !WINDOW_OPEN.load(Ordering::Acquire) {
+    let scan_deadline = Instant::now() + Duration::from_secs(30 * 60);
+    let cancelled = || WINDOW_OPEN.load(Ordering::Acquire)
+        || session.is_some_and(|id| id != WINDOW_SESSION.load(Ordering::Acquire));
+    while !cancelled() {
+        let mut owned = OWNED_ENGINE.lock().unwrap();
+        let Some(process) = owned.as_ref() else { return };
         if let Some(engine) = IpcWindow::with_instance(None).filter(|window| process.owns(window)) {
+            // Only defer a window close. App shutdown must request a save immediately.
+            if session.is_some() && Instant::now() < scan_deadline
+                && matches!(engine_message(&engine, WM_USER, EVERYTHING_IPC_IS_DB_LOADED), Ok(0) | Err(_))
+            {
+                drop(owned);
+                thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+            if cancelled() { return; }
             match process.stop(&engine) {
                 Ok(()) => *owned = None,
                 Err(error) => eprintln!("{error}"),
@@ -133,11 +154,24 @@ fn drive_type(root: &str) -> u32 {
     unsafe { GetDriveTypeW(root.as_ptr()) }
 }
 
+fn is_fixed_ntfs(root: &str) -> bool {
+    if drive_type(root) != DRIVE_FIXED { return false; }
+    let root: Vec<_> = root.encode_utf16().chain([0]).collect();
+    let mut name = [0u16; 32];
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
+            std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32,
+        )
+    };
+    ok != 0 && name.iter().copied().take_while(|&c| c != 0).eq("NTFS".encode_utf16())
+}
+
 fn folder_value(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\"))
 }
 
-fn default_config() -> String {
+fn default_config(ntfs: bool) -> String {
     let folders: Vec<_> = [
         FOLDERID_Desktop,
         FOLDERID_Documents,
@@ -147,6 +181,7 @@ fn default_config() -> String {
         FOLDERID_Videos,
     ]
     .iter()
+    .filter(|_| !ntfs)
     .filter_map(platform::folder)
     .filter(|path| {
         let Some(Component::Prefix(prefix)) = path.components().next() else {
@@ -165,18 +200,19 @@ fn default_config() -> String {
         concat!(
             "\u{feff}[Everything]\r\napp_data=0\r\nrun_as_admin=0\r\nrun_in_background=1\r\ncheck_for_updates_on_startup=0\r\n",
             "show_tray_icon=0\r\n",
-            "auto_include_fixed_volumes=0\r\nauto_include_removable_volumes=0\r\n",
+            "auto_include_fixed_volumes={}\r\nauto_include_removable_volumes=0\r\n",
             "auto_include_fixed_refs_volumes=0\r\nauto_include_removable_refs_volumes=0\r\n",
             "exclude_list_enabled=1\r\n",
             "exclude_folders=*\\AppData\\Local\\Packages\\*\\LocalState\\rootfs;*\\AppData\\Local\\Docker\\wsl;\\\\wsl.localhost;\\\\wsl$\r\n",
             "folders={}\r\nfolder_monitor_changes={}\r\nfolder_update_rescan_asap=0\r\n"
         ),
+        u8::from(ntfs),
         folders.join(","),
         vec!["1"; folders.len()].join(","),
     )
 }
 
-fn prepare_runtime() -> Result<(PathBuf, PathBuf), String> {
+fn prepare_runtime(ntfs: bool) -> Result<(PathBuf, PathBuf), String> {
     let directory = platform::config_dir()
         .map_err(|error| error.to_string())?
         .join("everything");
@@ -207,9 +243,13 @@ fn prepare_runtime() -> Result<(PathBuf, PathBuf), String> {
     if !license.is_file() {
         platform::atomic_write(&license, LICENSE).map_err(|error| error.to_string())?;
     }
+    // Keep folder scans and NTFS indexing separate. Older profiles may contain entire
+    // drives as folders; carrying them across would scan those drives twice.
+    let directory = if ntfs { directory.join("ntfs") } else { directory };
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let config = directory.join("Everything.ini");
     if !config.is_file() {
-        platform::atomic_write(&config, default_config().as_bytes())
+        platform::atomic_write(&config, default_config(ntfs).as_bytes())
             .map_err(|error| error.to_string())?;
     }
     Ok((executable, directory))
@@ -259,7 +299,7 @@ fn hide_tray_icon_adds_missing_key_only_in_everything_section() {
     assert!(hide_tray_icon("[Other]\nshow_tray_icon=1").is_err());
 }
 
-fn spawn(executable: &Path, directory: &Path) -> Result<OwnedEngine, String> {
+fn spawn(executable: &Path, directory: &Path, ntfs: bool) -> Result<OwnedEngine, String> {
     let path = directory.join("Everything.ini");
     let config = fs::read_to_string(&path).map_err(|error| format!("无法读取索引设置：{error}"))?;
     let hidden = hide_tray_icon(&config)?;
@@ -276,7 +316,7 @@ fn spawn(executable: &Path, directory: &Path) -> Result<OwnedEngine, String> {
         .current_dir(directory)
         .spawn()
         .map_err(|error| format!("无法启动 Everything：{error}"))?;
-    Ok(OwnedEngine { child, starting: Some(Instant::now()) })
+    Ok(OwnedEngine { child, starting: Some(Instant::now()), ntfs })
 }
 
 pub(crate) fn open_setup() -> Result<(), String> {
@@ -307,10 +347,14 @@ pub(crate) fn open_setup() -> Result<(), String> {
 }
 
 fn engine_message(engine: &IpcWindow, message: u32, command: usize) -> Result<usize, String> {
+    engine_request(engine, message, command, 0)
+}
+
+fn engine_request(engine: &IpcWindow, message: u32, command: usize, argument: isize) -> Result<usize, String> {
     let mut result = 0;
     let delivered = unsafe {
         SendMessageTimeoutW(
-            engine.hwnd().0, message, command, 0, SMTO_ABORTIFHUNG,
+            engine.hwnd().0, message, command, argument, SMTO_ABORTIFHUNG,
             QUERY_TIMEOUT.as_millis() as u32, &mut result,
         )
     };
@@ -371,12 +415,15 @@ pub(crate) fn index_drive(letter: char) -> Result<bool, String> {
         if !owned.as_ref().is_some_and(|process| process.owns(window)) {
             return Err("正在使用外部 Everything，请在该程序的索引设置中添加磁盘".into());
         }
-    } else if let Some(process) = owned.as_mut() {
-        if process.child.try_wait().map_err(|error| error.to_string())?.is_none() {
-            return Err("Everything 正在启动，请稍后再添加磁盘".into());
+        let drive_index = letter.to_ascii_uppercase() as isize - 'A' as isize;
+        if engine_request(window, WM_USER, EVERYTHING_IPC_IS_NTFS_DRIVE_INDEXED, drive_index)? != 0 {
+            return Err(format!("{letter}: 盘已启用 NTFS 索引，无需再按文件夹扫描。"));
         }
+    } else {
+        return Err("Everything 尚未就绪，请重新搜索后再添加磁盘".into());
     }
-    let (executable, directory) = prepare_runtime()?;
+    let ntfs = owned.as_ref().is_some_and(|process| process.ntfs);
+    let (executable, directory) = prepare_runtime(ntfs)?;
     let config_path = directory.join("Everything.ini");
     let read = || fs::read_to_string(&config_path).map_err(|error| format!("无法读取索引设置：{error}"));
     if include_drive(&read()?, &root)?.is_none() {
@@ -395,7 +442,7 @@ pub(crate) fn index_drive(letter: char) -> Result<bool, String> {
         Ok::<_, String>(true)
     })();
     if !WINDOW_OPEN.load(Ordering::Acquire) { return update; }
-    let restart = spawn(&executable, &directory).map(|process| *owned = Some(process));
+    let restart = spawn(&executable, &directory, ntfs).map(|process| *owned = Some(process));
     update.and_then(|updated| restart.map(|()| updated))
 }
 
@@ -403,6 +450,7 @@ fn connect() -> Result<Option<IpcWindow>, String> {
     let mut owned = OWNED_ENGINE.lock().unwrap();
     ensure_open()?;
     if let Some(engine) = IpcWindow::new() {
+        *INSTALLED_START.lock().unwrap() = None;
         if let Some(process) = owned.as_mut().filter(|process| process.owns(&engine)) {
             process.starting = None;
         }
@@ -419,9 +467,22 @@ fn connect() -> Result<Option<IpcWindow>, String> {
             return Ok(None);
         }
     }
-    let (executable, directory) =
-        prepare_runtime().map_err(|error| format!("无法准备内置 Everything：{error}"))?;
-    *owned = Some(spawn(&executable, &directory)?);
+    let mut pending = INSTALLED_START.lock().unwrap();
+    if let Some((child, started)) = pending.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            if started.elapsed() < START_TIMEOUT { return Ok(None); }
+            return Err("已安装的 Everything 仍未就绪，请检查其启动提示或稍后重试".into());
+        }
+        // The registered program exited before creating an IPC window.
+        *pending = None;
+    } else if let Some(child) = installed::start() {
+        *pending = Some((child, Instant::now()));
+        return Ok(None);
+    }
+    let ntfs = installed::service_running();
+    let (executable, directory) = prepare_runtime(ntfs)
+        .map_err(|error| format!("无法准备内置 Everything：{error}"))?;
+    *owned = Some(spawn(&executable, &directory, ntfs)?);
     Ok(None)
 }
 
@@ -500,6 +561,9 @@ pub(crate) struct FileMatch {
 enum FilePageStatus {
     Starting,
     Indexing,
+    Unresponsive,
+    Indexed,
+    QueryTimeout,
     Ready,
 }
 
@@ -511,11 +575,16 @@ pub(crate) struct FilePage {
     page_size: u32,
     status: FilePageStatus,
     drive_empty: bool,
+    suggest_ntfs: bool,
+    can_index_drive: bool,
 }
 
 impl FilePage {
     fn pending(status: FilePageStatus) -> Self {
-        Self { rows: Vec::new(), total: 0, page_size: PAGE_SIZE, status, drive_empty: false }
+        Self {
+            rows: Vec::new(), total: 0, page_size: PAGE_SIZE, status,
+            drive_empty: false, suggest_ntfs: false, can_index_drive: false,
+        }
     }
 }
 
@@ -525,6 +594,7 @@ pub(crate) fn search(
     category: Category,
     order: Order,
     page: u32,
+    index_only: bool,
 ) -> Result<FilePage, String> {
     let text = text.trim();
     if text.len() > 1024 || text.contains('\0') {
@@ -546,11 +616,14 @@ pub(crate) fn search(
     let Some(engine) = connect()? else {
         return Ok(FilePage::pending(FilePageStatus::Starting));
     };
-    if engine_message(&engine, WM_USER, EVERYTHING_IPC_IS_DB_LOADED)? == 0 {
-        return Ok(FilePage::pending(FilePageStatus::Indexing));
+    match engine_message(&engine, WM_USER, EVERYTHING_IPC_IS_DB_LOADED) {
+        Err(_) => return Ok(FilePage::pending(FilePageStatus::Unresponsive)),
+        Ok(0) => return Ok(FilePage::pending(FilePageStatus::Indexing)),
+        Ok(_) if index_only => return Ok(FilePage::pending(FilePageStatus::Indexed)),
+        Ok(_) => {}
     }
     let client = engine.wm_client().map_err(|error| format!("无法连接 Everything：{error}"))?;
-    let entries = client
+    let entries = match client
         .query_wait(&search)
         .request_flags(
             RequestFlags::FullPathAndFileName
@@ -563,7 +636,11 @@ pub(crate) fn search(
         .sort(order.into())
         .timeout(QUERY_TIMEOUT)
         .call()
-        .map_err(|_| "Everything 暂未返回结果，请检查它是否正在运行和建立索引".to_owned())?;
+    {
+        Ok(entries) => entries,
+        Err(IpcError::Timeout) if page == 0 => return Ok(FilePage::pending(FilePageStatus::QueryTimeout)),
+        Err(error) => return Err(format!("Everything 查询失败：{error}")),
+    };
     let rows = entries
         .iter()
         .filter_map(|item| {
@@ -613,11 +690,16 @@ pub(crate) fn search(
                 .timeout(QUERY_TIMEOUT)
                 .call()
                 .is_ok_and(|entries| entries.total_len() == 0));
+    let suggest_ntfs = drive_empty && is_fixed_ntfs(&drive_filter);
+    let can_index_drive = drive_empty && OWNED_ENGINE.lock().unwrap().as_ref()
+        .is_some_and(|process| process.owns(&engine) && !(process.ntfs && suggest_ntfs));
     Ok(FilePage {
         rows,
         total,
         page_size: PAGE_SIZE,
         status: FilePageStatus::Ready,
         drive_empty,
+        suggest_ntfs,
+        can_index_drive,
     })
 }
