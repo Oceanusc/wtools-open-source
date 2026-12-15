@@ -32,6 +32,7 @@ export function useLauncherSearch({
   const page = String(performance.timeOrigin);
   let appliedRequestId = 0;
   let pending = Promise.resolve();
+  let queuedEnter = null;
   let iconLoad = { indices: [], running: false };
   let mainPushTimer;
   let mainPushRevision;
@@ -43,6 +44,7 @@ export function useLauncherSearch({
 
   function refresh(preserveSelection = false) {
     if (suspended) return pending;
+    cancelEnter();
     const request = ++requestId;
     clearTimeout(mainPushTimer);
     mainPushRevision = null;
@@ -97,11 +99,30 @@ export function useLauncherSearch({
     if (appliedRequestId === requestId && revision != null) return action(revision);
   }
 
+  function cancelEnter() {
+    queuedEnter = null;
+  }
+
+  // Resolve the selection after onResults, never reuse an index from the previous query.
+  function onEnter(action) {
+    if (suspended || view.value !== "launch" || queuedEnter) return;
+    if (appliedRequestId === requestId) return withCurrentResults(action);
+    const request = requestId;
+    const input = query.value;
+    queuedEnter = action;
+    return pending.then(() => {
+      if (request !== requestId || queuedEnter !== action) return;
+      cancelEnter();
+      if (view.value === "launch" && query.value === input) return withCurrentResults(action);
+    });
+  }
+
   function isMainPushRevision(revision) {
     return mainPushRevision === revision;
   }
 
   function releaseCaches() {
+    cancelEnter();
     releaseIconCache();
     suspended = true;
     historyLoading.value = false;
@@ -169,6 +190,7 @@ export function useLauncherSearch({
   }
 
   onBeforeUnmount(() => {
+    cancelEnter();
     requestId++;
     iconLoad = null;
     clearTimeout(mainPushTimer);
@@ -184,6 +206,8 @@ export function useLauncherSearch({
     mainPushGroups,
     refresh,
     withCurrentResults,
+    onEnter,
+    cancelEnter,
     isMainPushRevision,
     receiveMainPush,
     loadIcons,

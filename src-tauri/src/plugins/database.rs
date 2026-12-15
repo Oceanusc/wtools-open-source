@@ -2,13 +2,19 @@ use crate::plugins::api_error::ApiError;
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, io::Read, path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::{BTreeMap, VecDeque}, fs, io::Read, path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak}, time::{SystemTime, UNIX_EPOCH},
+};
 use tauri::{AppHandle, http::Response};
 
 pub(super) const ROUTE: &str = "/_wtools/database";
 const STORE_LIMIT: usize = 16 * 1024 * 1024;
 const DOCUMENT_LIMIT: usize = 1024 * 1024;
-static WRITE: Mutex<()> = Mutex::new(());
+static LOCKS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+static CACHE: Mutex<VecDeque<CachedStore>> = Mutex::new(VecDeque::new());
+const CACHE_ENTRIES: usize = 8;
+const CACHE_BYTES: u64 = STORE_LIMIT as u64;
 
 #[derive(Default, Deserialize, Serialize)]
 struct Store {
@@ -17,6 +23,60 @@ struct Store {
     migrated: bool,
     documents: BTreeMap<String, Value>,
     values: BTreeMap<String, Value>,
+}
+
+fn database_lock(path: &Path) -> Arc<Mutex<()>> {
+    let mut locks = LOCKS.lock().unwrap();
+    if let Some(lock) = locks.get(path).and_then(Weak::upgrade) { return lock; }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(path.to_owned(), Arc::downgrade(&lock));
+    lock
+}
+
+#[derive(PartialEq)]
+struct FileStamp {
+    bytes: u64,
+    created: SystemTime,
+    modified: SystemTime,
+}
+
+impl FileStamp {
+    fn read(file: &fs::File) -> Option<Self> {
+        let meta = file.metadata().ok()?;
+        Some(Self { bytes: meta.len(), created: meta.created().ok()?, modified: meta.modified().ok()? })
+    }
+}
+
+struct CachedStore {
+    path: PathBuf,
+    stamp: FileStamp,
+    store: Store,
+}
+
+// Move the parsed store out while its database lock is held. Never hold CACHE during I/O.
+fn take_cached(path: &Path) -> Option<CachedStore> {
+    let mut cache = CACHE.lock().unwrap();
+    let index = cache.iter().position(|entry| entry.path == path)?;
+    cache.remove(index)
+}
+
+fn remember(entry: CachedStore) {
+    let mut evicted = Vec::new();
+    let mut cache = CACHE.lock().unwrap();
+    let mut bytes = cache.iter().map(|item| item.stamp.bytes).sum::<u64>() + entry.stamp.bytes;
+    while cache.len() >= CACHE_ENTRIES || bytes > CACHE_BYTES {
+        let Some(old) = cache.pop_front() else { return };
+        bytes -= old.stamp.bytes;
+        evicted.push(old);
+    }
+    cache.push_back(entry);
+    drop(cache);
+}
+
+pub(crate) fn release_cache() {
+    let entries = std::mem::take(&mut *CACHE.lock().unwrap());
+    drop(entries);
 }
 
 fn key(value: &str) -> Result<(), ApiError> {
@@ -170,24 +230,32 @@ fn apply(store: &mut Store, request: &Value) -> Result<(Value, bool), ApiError> 
     }
 }
 
-fn read_store(path: &Path) -> Result<Store, ApiError> {
-    let store = match fs::File::open(path) {
-        Ok(file) => {
-            let mut bytes = Vec::new();
-            file.take((STORE_LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(ApiError::io)?;
-            if bytes.len() > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
-            serde_json::from_slice::<Store>(&bytes).map_err(|e| ApiError::new("ERR_DATA_CORRUPT", format!("数据库损坏，已保留原文件：{e}")))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
+fn read_store(path: &Path, read_only: bool) -> Result<(Store, Option<FileStamp>), ApiError> {
+    // Writes and sync always validate the current file, even if its timestamps were preserved.
+    let cached = take_cached(path);
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Store::default(), None)),
         Err(e) => return Err(ApiError::io(e)),
     };
+    let stamp = if read_only { FileStamp::read(&file) } else { None };
+    if let Some(entry) = cached {
+        if Some(&entry.stamp) == stamp.as_ref() { return Ok((entry.store, stamp)); }
+    }
+    let mut bytes = Vec::new();
+    file.take((STORE_LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(ApiError::io)?;
+    if bytes.len() > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
+    let store = serde_json::from_slice::<Store>(&bytes)
+        .map_err(|e| ApiError::new("ERR_DATA_CORRUPT", format!("数据库损坏，已保留原文件：{e}")))?;
     validate(&store)?;
-    Ok(store)
+    Ok((store, stamp))
 }
 
 fn execute_with_change(path: &Path, request: &Value, publish: impl FnOnce(Value)) -> Result<Value, ApiError> {
-    let _guard = WRITE.lock().map_err(|_| "数据库写入锁不可用")?;
-    let mut store = read_store(path)?;
+    let lock = database_lock(path);
+    let _guard = lock.lock().map_err(|_| "数据库写入锁不可用")?;
+    let read_only = matches!(request["op"].as_str(), Some("get" | "kvGet" | "allDocs" | "migrationState"));
+    let (mut store, stamp) = read_store(path, read_only)?;
     let (result, changed) = apply(&mut store, request)?;
     if changed {
         store.sequence = store.sequence.checked_add(1).ok_or_else(|| ApiError::limit("数据库变更序号超过上限"))?;
@@ -198,6 +266,8 @@ fn execute_with_change(path: &Path, request: &Value, publish: impl FnOnce(Value)
         let op = request["op"].as_str().unwrap_or("");
         let scope = if op.starts_with("kv") { "storage" } else if op == "migrate" { "all" } else { "documents" };
         publish(json!({"scope": scope, "operation": op, "id": result.get("id").unwrap_or(&request["id"]), "rev": result.get("rev"), "sequence": store.sequence}));
+    } else if let Some(stamp) = stamp {
+        remember(CachedStore { path: path.to_owned(), stamp, store });
     }
     Ok(result)
 }
@@ -223,8 +293,11 @@ pub(crate) fn validate_snapshot(value: &Value) -> Result<(), String> {
 
 pub(crate) fn snapshot(id: &str) -> Result<Value, String> {
     let get = || -> Result<Value, ApiError> {
-        let _guard = WRITE.lock().map_err(|_| "数据库写入锁不可用")?;
-        Ok(snapshot_value(&read_store(&snapshot_path(id)?)?))
+        let path = snapshot_path(id)?;
+        let lock = database_lock(&path);
+        let _guard = lock.lock().map_err(|_| "数据库写入锁不可用")?;
+        let (store, _) = read_store(&path, false)?;
+        Ok(snapshot_value(&store))
     };
     get().map_err(|error| error.to_string())
 }
@@ -232,10 +305,11 @@ pub(crate) fn snapshot(id: &str) -> Result<Value, String> {
 pub(crate) fn replace_snapshot(app: &AppHandle, id: &str, source: &str, expected: &Value, next: &Value, permitted: impl Fn() -> bool) -> Result<(), String> {
     validate_snapshot(next)?;
     let replace = || -> Result<(), ApiError> {
-        let _guard = WRITE.lock().map_err(|_| "数据库写入锁不可用")?;
-        if !permitted() { return Err(ApiError::denied("同步期间窗口或权限已变化")); }
         let path = snapshot_path(id)?;
-        let mut store = read_store(&path)?;
+        let lock = database_lock(&path);
+        let _guard = lock.lock().map_err(|_| "数据库写入锁不可用")?;
+        if !permitted() { return Err(ApiError::denied("同步期间窗口或权限已变化")); }
+        let (mut store, _) = read_store(&path, false)?;
         if snapshot_value(&store) != *expected { return Err(ApiError::new("ERR_CONFLICT", "本地数据库在同步期间发生变化，请重试")); }
         store.documents = serde_json::from_value(next["documents"].clone()).map_err(ApiError::operation)?;
         store.values = serde_json::from_value(next["values"].clone()).map_err(ApiError::operation)?;
@@ -260,10 +334,9 @@ fn execute(path: &Path, request: &Value) -> Result<Value, ApiError> {
 pub(super) fn serve(app: &AppHandle, label: &str, body: &[u8]) -> Response<Vec<u8>> {
     let result = (|| {
         let id = super::runtime::data_id(app, label).ok_or_else(ApiError::closed)?;
-        if !super::hex_hash(&id) { return Err("无效的插件数据标识".into()); }
+        let path = snapshot_path(&id)?;
         if body.len() > STORE_LIMIT { return Err(ApiError::limit("数据库请求超过 16 MiB 上限")); }
         let request = serde_json::from_slice(body).map_err(|_| "无效的数据库请求")?;
-        let path = platform::config_dir().map_err(ApiError::operation)?.join("plugin-databases").join(format!("{id}.json"));
         execute_with_change(&path, &request, |mut event| {
             event["source"] = json!(label);
             super::runtime::events::database_changed(app, &id, event);
@@ -329,6 +402,37 @@ mod tests {
         apply(&mut store, &request).unwrap();
         assert!(!store.documents.contains_key("a"));
         assert_eq!(store.values["size"], 4);
+    }
+
+    #[test]
+    fn concurrent_database_operations_share_only_their_own_lock() {
+        let first = database_lock(Path::new("first.json"));
+        let _guard = first.lock().unwrap();
+        assert!(Arc::ptr_eq(&first, &database_lock(Path::new("first.json"))));
+        assert!(database_lock(Path::new("second.json")).try_lock().is_ok());
+    }
+
+    #[test]
+    fn cached_reads_follow_writes_external_changes_and_removal() {
+        let root = std::env::temp_dir().join(format!("wtools-db-cache-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = root.join("data.json");
+        let get = json!({"op":"kvGet", "id":"theme"});
+        let set = json!({"op":"kvSet", "id":"theme", "value":"dark"});
+        execute(&path, &set).unwrap();
+        assert_eq!(execute(&path, &get).unwrap(), "dark");
+        assert_eq!(execute(&path, &get).unwrap(), "dark");
+        execute(&path, &json!({"op":"kvSet", "id":"theme", "value":"light"})).unwrap();
+        assert_eq!(execute(&path, &get).unwrap(), "light");
+        fs::write(&path, b"invalid").unwrap();
+        assert!(execute(&path, &get).is_err());
+        assert!(execute(&path, &set).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid");
+        fs::remove_file(&path).unwrap();
+        execute(&path, &set).unwrap();
+        assert_eq!(execute(&path, &get).unwrap(), "dark");
+        fs::remove_file(&path).unwrap();
+        assert!(execute(&path, &get).unwrap().is_null());
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

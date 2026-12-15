@@ -64,6 +64,54 @@ test("new searches bypass pending work, discard stale results and recover from f
   assert.equal(search.withCurrentResults((revision) => revision), 3);
 });
 
+test("Enter waits for the selected result once and never follows a replaced or cancelled search", async (t) => {
+  const query = ref("one");
+  const view = ref("launch");
+  let search;
+  let selection;
+  let job;
+  const launches = [];
+  const enter = () => search.onEnter((revision) => launches.push([revision, selection]));
+  t.mock.method(launcherHost, "search", () => job.promise);
+  t.mock.method(launcherHost, "searchMainPush", async () => {});
+  await renderToString(createSSRApp({
+    setup() {
+      search = useLauncherSearch({
+        view, query, isGrid: ref(false), isSettings: ref(false),
+        onResults() { selection = search.rows.value[0]; }, report: assert.fail,
+      });
+      return () => null;
+    },
+  }));
+  t.after(() => search.releaseCaches());
+
+  job = Promise.withResolvers();
+  const waiting = search.refresh();
+  const queued = enter();
+  enter();
+  assert.deepEqual(launches, []);
+  job.resolve({ rows: ["one"], revision: 1 });
+  await Promise.all([waiting, queued]);
+  assert.deepEqual(launches, [[1, "one"]]);
+
+  for (const cancel of [
+    () => { query.value = "two"; },
+    () => { view.value = "history"; },
+    () => search.cancelEnter(),
+    () => search.refresh(),
+    () => search.releaseCaches(),
+  ]) {
+    view.value = "launch";
+    job = Promise.withResolvers();
+    const pending = search.refresh();
+    const action = enter();
+    const replacement = cancel();
+    job.resolve({ rows: ["other"], revision: 2 });
+    await Promise.all([pending, action, replacement]);
+  }
+  assert.deepEqual(launches, [[1, "one"]]);
+});
+
 test("icon retry follows the latest viewport and stops after one retry", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const calls = [];

@@ -173,6 +173,7 @@ pub(crate) fn launcher_sleep(window: tauri::WebviewWindow, state: tauri::State<'
     drop(session);
     set_memory_target(&window, true);
     platform::icons::release_cache();
+    crate::plugins::database::release_cache();
     if let Some(store) = window.state::<crate::clipboard::history::History>().ready() {
         store.release_thumbnails();
     }

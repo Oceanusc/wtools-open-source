@@ -139,6 +139,7 @@ async function showInstalledPlugin(name) {
 async function switchView(value) {
   toggleMenu(false);
   if (view.value === value) return activateSearch();
+  launcherSearch.cancelEnter();
   // Load before switching so focus and plugin detail handlers can use the mounted view.
   if (value === "history" && !historyComponent.value) {
     historyComponent.value = (await import("../../components/ClipboardHistory.vue")).default;
@@ -169,6 +170,7 @@ function openLocalSearch() {
 }
 
 async function hide(onlyIfUnfocused = false) {
+  launcherSearch.cancelEnter();
   toggleMenu(false);
   try {
     if (await launcherHost.hide(onlyIfUnfocused)) behavior.onHidden();

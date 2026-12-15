@@ -55,6 +55,7 @@ function syncNow(useRemote) {
     const result = await syncHost.syncSettings(resolution);
     manualConflict.value = result.status === "conflict" ? result.revision : null;
     await loadAutomatic();
+    if (resolution && result.status === "conflict") message.value = "同步版本已变化，请重新确认要保留的设置。";
     if (result.status === "uploaded") message.value = "已上传本机设置";
     if (result.status === "downloaded") message.value = "已应用云端设置";
     if (result.status === "upToDate") message.value = "本机和云端设置一致";

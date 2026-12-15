@@ -15,7 +15,7 @@ use app::session::Session;
 use launcher::watch::{refresh_catalog, CatalogRefresh};
 use launcher::window::{quit_launcher, show};
 use std::sync::Mutex;
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() {
     if let Some(code) = plugins::hosts::writer_entry() {
@@ -169,6 +169,12 @@ fn main() {
             desktop::panel::super_panel_unpin,
             desktop::panel::super_panel_reorder,
         ])
-        .run(tauri::generate_context!())
-        .expect("无法启动 WTools");
+        .build(tauri::generate_context!())
+        .expect("无法启动 WTools")
+        .run(|_, event| match event {
+            RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. }
+                if label == search::local::LABEL => search::everything::window_closed(),
+            RunEvent::Exit => search::everything::shutdown(),
+            _ => {}
+        });
 }

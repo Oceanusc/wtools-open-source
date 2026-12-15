@@ -301,11 +301,15 @@ pub fn is_foreground_fullscreen() -> bool {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let tmp = path.with_file_name(format!(".wtools-{}-{stamp}.tmp", std::process::id()));
+    // Different plugin databases can write into the same directory in one clock tick.
+    let serial = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".wtools-{}-{stamp}-{serial}.tmp", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -8,7 +8,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindowBuilder};
 
-const LABEL: &str = "local-search";
+pub(crate) const LABEL: &str = "local-search";
 const MAX_TEXT_BYTES: u64 = 128 * 1024;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 static OPEN_WINDOW: Mutex<()> = Mutex::new(());
@@ -31,8 +31,10 @@ pub(crate) async fn open_local_search(app: AppHandle) -> Result<(), String> {
             .iter()
             .find(|window| window.label == LABEL)
             .ok_or("找不到本地搜索窗口配置")?;
-        WebviewWindowBuilder::from_config(&app, configuration)
-            .and_then(|builder| builder.build())
+        let builder = WebviewWindowBuilder::from_config(&app, configuration).map_err(|error| error.to_string())?;
+        everything::window_opening();
+        builder.build()
+            .inspect_err(|_| everything::window_closed())
             .map(|_| ())
             .map_err(|error| error.to_string())
     })

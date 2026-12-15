@@ -11,6 +11,7 @@ use automatic::{record_result, AutoState};
 use protocol::{auth, device_id, pull_document, push_document, server_url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs, sync::{Condvar, Mutex},
 };
@@ -122,6 +123,11 @@ struct Checkpoint {
 struct Remote {
     value: Option<Snapshot>,
     revision: String,
+}
+
+fn settings_stamp(account: &AutoBinding, local: &Snapshot, revision: &str) -> Result<String, String> {
+    let bytes = serde_json::to_vec(&(account, local, revision)).map_err(|error| error.to_string())?;
+    Ok(protocol::hex(&Sha256::digest(bytes)))
 }
 
 fn pull(socket: &Socket) -> Result<Option<Remote>, String> {
@@ -302,11 +308,13 @@ fn sync_settings(
             }
             return Ok(SyncResult::UpToDate);
         }
-        let decision = resolution.as_ref().filter(|choice| choice.revision == *revision).map(|choice| choice.use_remote);
+        // The checkpoint keeps the server revision. Only the confirmation binds both copies.
+        let stamp = settings_stamp(account, &local, revision)?;
+        let decision = resolution.as_ref().filter(|choice| choice.revision == stamp).map(|choice| choice.use_remote);
         let local_changed = prior.as_ref().is_none_or(|previous| previous.snapshot != local);
         let remote_changed = prior.as_ref().is_none_or(|previous| previous.revision != *revision);
         if decision.is_none() && (resolution.is_some() || (local_changed && remote_changed)) {
-            return Ok(SyncResult::Conflict { revision: revision.clone() });
+            return Ok(SyncResult::Conflict { revision: stamp });
         }
         if decision == Some(true) || (decision.is_none() && !local_changed && remote_changed) {
             state.prefs
@@ -326,4 +334,24 @@ fn sync_settings(
     let revision = push(&socket, &local, parent)?;
     save(local, revision)?;
     Ok(SyncResult::Uploaded)
+}
+
+#[test]
+fn settings_confirmation_tracks_account_and_both_versions() {
+    let mut account = AutoBinding { provider: Provider::Private, key: "alice".into() };
+    let mut local = Snapshot {
+        appearance: Appearance { theme: "system".into(), list_mode: false, compact_header: false },
+        pins: vec!["app".into()],
+    };
+    let stamp = settings_stamp(&account, &local, "1-a").unwrap();
+    assert_eq!(stamp, settings_stamp(&account, &local, "1-a").unwrap());
+    assert_ne!(stamp, settings_stamp(&account, &local, "2-b").unwrap());
+    local.pins.push("new".into());
+    assert_ne!(stamp, settings_stamp(&account, &local, "1-a").unwrap());
+    local.pins.pop();
+    local.appearance.list_mode = true;
+    assert_ne!(stamp, settings_stamp(&account, &local, "1-a").unwrap());
+    local.appearance.list_mode = false;
+    account.key = "bob".into();
+    assert_ne!(stamp, settings_stamp(&account, &local, "1-a").unwrap());
 }

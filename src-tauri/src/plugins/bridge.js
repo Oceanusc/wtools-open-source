@@ -33,6 +33,7 @@
   const storage = "wtools:kv:";
   const docs = "wtools:doc:";
   let databaseMigrated = false;
+  let databaseMigration;
   function apiError(code, message, name = "Error") {
     const error = new Error(message);
     error.name = name;
@@ -105,11 +106,19 @@
     ensureDatabase();
     return databaseSync(request);
   }
+  async function migrateDatabase() {
+    const migrated = await hostRequest("database", { op: "migrationState" });
+    if (!migrated && !databaseMigrated) await hostRequest("database", legacyRecords());
+    databaseMigrated = true;
+  }
+  function ensureDatabaseAsync() {
+    if (databaseMigrated) return;
+    // Concurrent first reads share one migration. Let a later request retry on failure.
+    databaseMigration ??= migrateDatabase().finally(() => { databaseMigration = undefined; });
+    return databaseMigration;
+  }
   async function databaseAsync(request) {
-    if (!databaseMigrated) {
-      if (!await hostRequest("database", { op: "migrationState" })) await hostRequest("database", legacyRecords());
-      databaseMigrated = true;
-    }
+    if (!databaseMigrated) await ensureDatabaseAsync();
     return hostRequest("database", request);
   }
   const flush = () => {
@@ -189,7 +198,7 @@
     allDocs: (filter) => databaseCall({ op: "allDocs", filter }),
     bulkDocs: (docs) => databaseCall({ op: "bulkDocs", docs }),
     sync: async (resolution) => {
-      await databaseAsync({ op: "migrationState" });
+      await ensureDatabaseAsync();
       return hostRequest("database-sync", { token: pageToken, resolution });
     },
   };

@@ -46,6 +46,14 @@ export function useLauncherActions({
   function executeFromInput(event) {
     if (isSettings.value) return;
     event.preventDefault();
+    if (event.repeat) return;
+    const input = event.target;
+    return search.onEnter(() => {
+      if (document.hasFocus() && document.activeElement === input) executeSelection();
+    });
+  }
+
+  function executeSelection() {
     const item = isGrid.value ? activeGridEntry.value : null;
     if (item?.groupIndex != null) {
       const group = mainPushGroups.value.find((group) => group.groupIndex === item.groupIndex);
