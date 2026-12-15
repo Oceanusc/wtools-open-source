@@ -13,6 +13,7 @@ use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
+pub(crate) mod cache;
 mod protocol;
 pub(super) mod windows;
 pub(super) mod events;
@@ -296,6 +297,7 @@ pub(super) fn ensure_window(
             .visible(false)
             .focused(false)
             .data_directory(data)
+            .additional_browser_args(cache::BROWSER_ARGS)
             .on_page_load(|webview, payload| {
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                     events::loading(webview.app_handle(), webview.label());
@@ -434,6 +436,7 @@ pub(super) fn open_todo_sticky(app: &AppHandle, caller: &str, config: Option<Val
             .skip_taskbar(true)
             .focused(false)
             .data_directory(data)
+            .additional_browser_args(cache::BROWSER_ARGS)
             .initialization_script("window.wtoolsTodoSticky = true;")
             .initialization_script(&script)
             .on_new_window(move |url, _| {

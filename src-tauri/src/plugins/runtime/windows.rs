@@ -88,7 +88,8 @@ fn create(app: &AppHandle, caller: &str, request: &Value) -> Result<Value, ApiEr
             .min_inner_size(options.min_width as f64, options.min_height as f64)
             .resizable(options.resizable).decorations(options.decorations).transparent(options.transparent)
             .always_on_top(options.always_on_top).center().visible(false).focused(false)
-            .data_directory(directory).initialization_script(bootstrap)
+            .data_directory(directory).additional_browser_args(super::cache::BROWSER_ARGS)
+            .initialization_script(bootstrap)
             .on_page_load(|webview, payload| {
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                     super::events::loading(webview.app_handle(), webview.label());

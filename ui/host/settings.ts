@@ -98,6 +98,7 @@ export interface HttpConfig {
 export interface DataSummary {
   configDir: string;
   totalBytes: number;
+  pluginCacheBytes: number;
   stateBytes: number;
   pluginCount: number;
   clipboardCount: number;
@@ -132,5 +133,7 @@ export const settingsHost = {
   debugLogs: (enabled: boolean | null = null, clear: boolean | null = null): Promise<{ enabled: boolean; logs: string[] }> =>
     invoke("settings_debug_logs", { enabled, clear }),
   dataSummary: (): Promise<DataSummary> => invoke("settings_data_summary"),
+  clearPluginCache: (): Promise<{ clearedBytes: number; skippedFiles: number }> =>
+    invoke("settings_clear_plugin_cache"),
   shortcuts: (): Promise<ShortcutsSnapshot> => invoke("settings_shortcuts_snapshot"),
 };

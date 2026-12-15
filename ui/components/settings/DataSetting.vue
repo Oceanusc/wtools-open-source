@@ -41,6 +41,21 @@ async function clearClipboardHistory() {
   }
 }
 
+async function clearPluginCache() {
+  if (busy.value || loading.value) return;
+  busy.value = true;
+  try {
+    const { clearedBytes, skippedFiles } = await settingsHost.clearPluginCache();
+    await load();
+    const skipped = skippedFiles ? `，跳过 ${skippedFiles} 个正在使用或无法清理的文件` : "";
+    emit("notice", `已清理 ${formatBytes(clearedBytes)} 插件缓存${skipped}`);
+  } catch (error) {
+    emit("notice", error, true);
+  } finally {
+    busy.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -76,6 +91,17 @@ onMounted(load);
         </div>
         <div class="setting-control">
           <button type="button" class="control-btn" :disabled="loading || busy" @click="load">刷新统计</button>
+        </div>
+      </div>
+      <div class="setting-item">
+        <div class="setting-label">
+          <span>插件 WebView2 缓存 · {{ formatBytes(summary.pluginCacheBytes) }}</span>
+          <span class="setting-desc">仅清理可重新生成的缓存，跳过运行中的插件，保留插件数据和登录状态</span>
+        </div>
+        <div class="setting-control">
+          <button type="button" class="control-btn" :disabled="busy || loading || !summary.pluginCacheBytes" @click="clearPluginCache">
+            清理缓存
+          </button>
         </div>
       </div>
       <div class="setting-item">

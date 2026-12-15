@@ -135,6 +135,7 @@ fn main() {
             settings::tasks::commands::settings_scheduled_tasks,
             settings::integrations::settings_permissions_config,
             settings::data::settings_data_summary,
+            settings::data::settings_clear_plugin_cache,
             settings::debug::settings_debug_logs,
             settings::http_service::settings_http_service,
             plugins::commands::plugin_list,

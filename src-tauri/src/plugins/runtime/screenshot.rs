@@ -169,7 +169,8 @@ pub(crate) fn open_pin(app: &AppHandle, caller: &str, data: String, width: u32, 
             .inner_size((width as f64 * scale).max(120.0), (height as f64 * scale).max(80.0))
             .min_inner_size(120.0, 80.0).decorations(false).shadow(true)
             .always_on_top(true).skip_taskbar(true).visible(false).focused(false)
-            .data_directory(directory).initialization_script(bootstrap)
+            .data_directory(directory).additional_browser_args(super::cache::BROWSER_ARGS)
+            .initialization_script(bootstrap)
             .on_navigation(|url| {
                 matches!((url.scheme(), url.host_str()), ("zplug", Some("localhost")) | ("http", Some(HOST)))
                     && url.port().is_none()
