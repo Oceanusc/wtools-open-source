@@ -12,7 +12,8 @@ WTools 是 Windows x64 桌面启动器与 Web 插件宿主。前端使用 Vue 3 
 
 ## 开发规范
 
-- 每次更改本项目都要同步更新版本号。未指定版本时递增补丁号，一批改动统一升级一次。同步更新 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和 `README.md`，用 Cargo 更新 `src-tauri/Cargo.lock` 中的 `wtools` 版本，提交前核对五处一致。
+- 用户未指定版本时，以 WTools 更新接口 [GitHub Releases 最新正式版](https://api.github.com/repos/Oceanusc/wtools-open-source/releases/latest) 的 `tag_name` 为基准，将补丁号加一作为下一版。该版本发布前的所有改动共用同一版本号，不随修改、会话或提交次数递增。无法确认线上版本时保留当前版本号并说明情况。
+- 变更版本号时，同步更新 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和 `README.md`，用 Cargo 更新 `src-tauri/Cargo.lock` 中的 `wtools` 版本，提交前核对五处一致。
 - 修改前先看 `git status --short`，保留已有改动。沿用相关模块和依赖，把格式调整和重构限于当前任务。
 - 修改 Tauri 接口时同时核对 Rust 与前端的命令名、入参、返回值和事件字段。新增或删除命令时检查 `src-tauri/src/main.rs` 的注册、`src-tauri/build.rs` 的命令清单及 `src-tauri/capabilities/` 的授权。只授权实际调用的窗口，保留插件隔离。
 - WTools 的本地配置使用 `%LOCALAPPDATA%\WTools` 数据目录。写入 `state.json` 的设置沿用 `Preferences::update`，先写盘再更新内存。新增字段要兼容缺字段的 WTools 配置文件，清空、卸载和同步冲突用隔离的测试数据验证。

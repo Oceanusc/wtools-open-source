@@ -680,16 +680,23 @@ pub(crate) fn search(
         })
         .collect();
     let total = entries.total_len();
-    let drive_empty = total == 0
-        && !drive_filter.is_empty()
-        && (search == drive_filter
-            || client
-                .query_wait(&drive_filter)
-                .request_flags(RequestFlags::FullPathAndFileName)
-                .max_results(1)
-                .timeout(QUERY_TIMEOUT)
-                .call()
-                .is_ok_and(|entries| entries.total_len() == 0));
+    let drive_empty = if total != 0 || drive_filter.is_empty() {
+        false
+    } else if search == drive_filter {
+        true
+    } else {
+        match client
+            .query_wait(&drive_filter)
+            .request_flags(RequestFlags::FullPathAndFileName)
+            .max_results(1)
+            .timeout(QUERY_TIMEOUT)
+            .call()
+        {
+            Ok(entries) => entries.total_len() == 0,
+            Err(IpcError::Timeout) if page == 0 => return Ok(FilePage::pending(FilePageStatus::QueryTimeout)),
+            Err(error) => return Err(format!("Everything 检查磁盘索引失败：{error}")),
+        }
+    };
     let suggest_ntfs = drive_empty && is_fixed_ntfs(&drive_filter);
     let can_index_drive = drive_empty && OWNED_ENGINE.lock().unwrap().as_ref()
         .is_some_and(|process| process.owns(&engine) && !(process.ntfs && suggest_ntfs));

@@ -20,6 +20,7 @@ const rowHeight = 52;
 const overscan = 6;
 const preload = 12;
 const requestTimeoutMs = 120_000;
+const driveWaitMs = 120_000;
 const pollDelayMs = { starting: 300, indexing: 2000, unresponsive: 5000, indexed: 0, queryTimeout: 2000 };
 const query = ref("");
 const drive = ref("");
@@ -164,7 +165,7 @@ function search(indexNotice = "", delay = 0) {
   else void fetchFirstPage(token, previous, indexNotice);
 }
 
-async function fetchFirstPage(token: number, previous: string | undefined, indexNotice: string, emptySince = 0) {
+async function fetchFirstPage(token: number, previous: string | undefined, indexNotice: string, driveDeadline?: number) {
   // Bound each host call, not the total duration of a responsive index build.
   requestTimer = setTimeout(() => stopWaiting("搜索请求未返回，请点击「搜索」重试。"), requestTimeoutMs);
   try {
@@ -173,21 +174,25 @@ async function fetchFirstPage(token: number, previous: string | undefined, index
     if (token !== request) return;
     clearTimeout(requestTimer);
     if (next.status !== "ready") {
+      if (driveDeadline !== undefined && performance.now() >= driveDeadline) {
+        stopWaiting(`等待 ${drive.value}: 盘的查询结果超时，请稍后重新搜索。`);
+        return;
+      }
       if (next.status === "queryTimeout" && ++queryTimeouts > 2) {
-        stopWaiting("索引已加载，但查询多次超时。请缩小搜索范围后重试。");
+        stopWaiting("Everything 查询多次超时。请稍后重试或缩小搜索范围。");
         return;
       }
       indexPhase.value = next.status;
-      timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice), pollDelayMs[next.status]);
+      timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice, driveDeadline), pollDelayMs[next.status]);
       return;
     }
     queryTimeouts = 0;
     if (next.driveEmpty && drive.value === waitingForDrive.value) {
-      // A loaded database can still be empty, for example on a newly formatted drive.
-      const since = emptySince || Date.now();
-      if (Date.now() - since < requestTimeoutMs) {
+      // Keep the first empty result's deadline across engine state changes and retries.
+      const deadline = driveDeadline ?? performance.now() + driveWaitMs;
+      if (performance.now() < deadline) {
         indexPhase.value = "drive";
-        timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice, since), 2000);
+        timer = setTimeout(() => fetchFirstPage(token, previous, indexNotice, deadline), 2000);
         return;
       }
       indexNotice = `索引已加载，${drive.value}: 盘仍无结果。请在「索引设置」中检查范围。`;
