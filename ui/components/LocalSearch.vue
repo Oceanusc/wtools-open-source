@@ -124,7 +124,8 @@ async function loadMore(direction: number) {
       if (token !== request) return;
       if (list.value) list.value.scrollTop = scrollTop.value;
     }
-    selected.value ??= rows.value[0] ?? null;
+    selected.value = rows.value.find(row => row.path === selected.value?.path)
+      ?? rows.value[firstVisible.value] ?? rows.value[0] ?? null;
   } catch (error) {
     if (token === request) {
       retryDirection = direction;
@@ -284,6 +285,35 @@ function onListScroll() {
   if (index < renderStart.value || index >= renderEnd.value) scroller.focus({ preventScroll: true });
 }
 
+function handleKeys(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+  if (event.ctrlKey && event.key.toLowerCase() === "l") {
+    event.preventDefault();
+    input.value?.select();
+    return;
+  }
+  if (event.target === input.value) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      void moveSelection(rows.value.findIndex(row => row.path === selected.value?.path));
+    }
+    return;
+  }
+  if (!list.value?.contains(event.target as Node)) return;
+  const index = rows.value.findIndex(row => row.path === selected.value?.path);
+  const step = Math.max(1, Math.floor(viewportHeight.value / rowHeight) - 1);
+  switch (event.key) {
+    case "Home": void moveSelection(0); break;
+    case "End": void moveSelection(rows.value.length - 1); break;
+    case "PageUp": void moveSelection(index - step); break;
+    case "PageDown": void moveSelection(index + step); break;
+    case "Enter": if (!event.repeat) void fileAction(event.ctrlKey ? "locate" : "open"); break;
+    case "Escape": input.value?.focus(); break;
+    default: return;
+  }
+  event.preventDefault();
+}
+
 async function moveSelection(index: number) {
   const scroller = list.value;
   index = Math.max(0, Math.min(index, rows.value.length - 1));
@@ -309,7 +339,7 @@ function openMenu(event: MouseEvent, row: FileMatch) {
 
 async function fileAction(action: FileAction, row = selected.value) {
   menu.value = null;
-  if (!row || busy.value || !rowPaths.has(row.path)) return;
+  if (!row || busy.value || !rows.value.some(item => item.path === row.path)) return;
   try {
     await localSearchHost.action(row.path, action);
   } catch (error) {
@@ -394,7 +424,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="local-search" @click="menu = null" @keydown.esc="menu = null">
+  <main class="local-search" @click="menu = null" @keydown="handleKeys" @keydown.esc="menu = null">
     <header class="search-header">
       <img class="search-logo" :src="searchIcon" alt="" />
       <form class="search-form" role="search" @submit.prevent="search()">
@@ -403,7 +433,7 @@ onBeforeUnmount(() => {
           <option v-for="letter in drives" :key="letter" :value="letter">{{ letter }}:</option>
         </select>
         <input ref="input" v-model="query" type="search" aria-label="本地搜索" placeholder="输入文件名、文件夹或路径"
-          maxlength="1024" spellcheck="false" @keydown.down.prevent="moveSelection(0)" />
+          maxlength="1024" spellcheck="false" />
         <button class="search-submit" type="submit">搜索</button>
       </form>
       <button class="control index-settings" type="button" :disabled="openingIndexSettings || updatingIndex"
@@ -433,7 +463,6 @@ onBeforeUnmount(() => {
                 :aria-selected="selected?.path === row.path"
                 tabindex="-1" @click="selected = row" @focus="selected = row"
                 @dblclick="fileAction('open', row)" @contextmenu.prevent="openMenu($event, row)"
-                @keydown.enter.prevent="fileAction('open', row)"
                 @keydown.up.prevent="moveSelection(renderStart + index - 1)"
                 @keydown.down.prevent="moveSelection(renderStart + index + 1)">
                 <td>

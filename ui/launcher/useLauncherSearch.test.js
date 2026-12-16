@@ -144,3 +144,28 @@ test("icon retry follows the latest viewport and stops after one retry", async (
   await obsolete;
   assert.deepEqual(calls, [[1], [2], [3]]);
 });
+
+test("background refresh captures selection before replacing rows", async (t) => {
+  const old = { kind: "app", selectionKey: "notes" };
+  const next = { kind: "app", selectionKey: "other" };
+  const calls = [];
+  let search;
+  t.mock.method(launcherHost, "search", async () => ({ rows: [next, old], revision: 2 }));
+  t.mock.method(launcherHost, "searchMainPush", async () => {});
+  await renderToString(createSSRApp({
+    setup() {
+      search = useLauncherSearch({
+        view: ref("launch"), query: ref("n"), isGrid: ref(false), isSettings: ref(false),
+        getSelection: () => search.rows.value[0]?.selectionKey,
+        onResults: (keep, key) => calls.push([keep, key, search.rows.value[0].selectionKey]),
+        report: assert.fail,
+      });
+      return () => null;
+    },
+  }));
+  t.after(() => search.releaseCaches());
+  search.model.value = { rows: [old], revision: 1 };
+  await search.refresh(true);
+  await search.refresh();
+  assert.deepEqual(calls, [[true, "notes", "other"], [false, null, "other"]]);
+});

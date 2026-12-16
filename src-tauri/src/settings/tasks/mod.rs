@@ -21,6 +21,14 @@ pub(crate) struct Scheduler {
     wakeup: wakeup::Wakeup,
 }
 
+struct RunningTask(AppHandle, String);
+
+impl Drop for RunningTask {
+    fn drop(&mut self) {
+        self.0.state::<Scheduler>().running.lock().unwrap().remove(&self.1);
+    }
+}
+
 pub(crate) fn start(app: AppHandle) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::AcqRel) {
@@ -64,7 +72,7 @@ pub(crate) fn start(app: AppHandle) {
         }
         app.state::<Scheduler>().wakeup.replace(compiled);
     }
-    std::thread::spawn(move || loop {
+    crate::app::supervise("定时任务", move || loop {
         let scheduler = app.state::<Scheduler>();
         let (revision, tasks) = scheduler.wakeup.snapshot();
         let now = Local::now();
@@ -83,27 +91,22 @@ pub(crate) fn start(app: AppHandle) {
             {
                 continue;
             }
+            let guard = RunningTask(app.clone(), task.id.clone());
             match claim(&app, task, minute) {
                 Ok(true) => {
                     let worker_app = app.clone();
                     let task = task.clone();
                     tauri::async_runtime::spawn(async move {
-                        let result = executor::execute(&worker_app, &task).await;
+                        let _guard = guard;
+                        let runner = worker_app.clone();
+                        let job = task.clone();
+                        let result = tauri::async_runtime::spawn(async move {
+                            executor::execute(&runner, &job).await
+                        }).await.unwrap_or_else(|_| Err("任务异常中止，请检查命令后重试".into()));
                         finish(&worker_app, &task, minute, result);
-                        worker_app
-                            .state::<Scheduler>()
-                            .running
-                            .lock()
-                            .unwrap()
-                            .remove(&task.id);
                     });
                 }
                 result => {
-                    app.state::<Scheduler>()
-                        .running
-                        .lock()
-                        .unwrap()
-                        .remove(&task.id);
                     if let Err(error) = result {
                         push_debug_log(&format!("定时任务保存失败：{error}"));
                     }

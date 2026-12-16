@@ -52,6 +52,7 @@
     "allow-settings-scheduled-tasks",
     "allow-settings-permissions-config",
     "allow-settings-data-summary",
+    "allow-settings-restore-backup",
     "allow-settings-clear-plugin-cache",
     "allow-settings-debug-logs",
     "allow-settings-http-service",

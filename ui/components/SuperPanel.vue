@@ -24,10 +24,13 @@ const removeIndex = ref(-1);
 let revision = 0;
 let latest = 0;
 let unlisten;
+let unlistenHidden;
+let active = false;
 
 function report(error) { notice.value = String(error); }
 
 async function refresh(pinned = false) {
+  if (!active) return;
   const id = ++latest;
   notice.value = "";
   try {
@@ -100,14 +103,27 @@ function handleKeydown(event) {
 }
 
 onMounted(async () => {
+  unlistenHidden = await panelHost.onHidden(() => {
+    active = false;
+    latest++;
+    revision = 0;
+    input.value = null;
+    windowLabel.value = null;
+    pinnedCommands.value = [];
+    selectedIndex.value = -1;
+    iconErrors.value.clear();
+    notice.value = "";
+    if (removeDialog.value?.open) removeDialog.value.close("");
+  });
   unlisten = await panelHost.onOpen(() => {
+    active = true;
     applyAppearance(loadAppearance());
     applyMaterial(loadMaterial());
     refresh();
   });
   await panelHost.ready().catch(report);
 });
-onBeforeUnmount(() => { unlisten?.(); });
+onBeforeUnmount(() => { unlisten?.(); unlistenHidden?.(); });
 </script>
 
 <template>

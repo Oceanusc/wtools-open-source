@@ -36,6 +36,7 @@ struct CacheEntry {
     icon: SharedIcon,
     used: u64,
     bytes: Option<usize>,
+    retry_at: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -49,8 +50,11 @@ impl IconCache {
     fn acquire(&mut self, path: &str) -> SharedIcon {
         self.clock += 1;
         if let Some(entry) = self.entries.get_mut(path) {
-            entry.used = self.clock;
-            return entry.icon.clone();
+            if !entry.retry_at.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                entry.used = self.clock;
+                return entry.icon.clone();
+            }
+            self.bytes -= entry.bytes.unwrap_or(0);
         }
         let entry = CacheEntry { used: self.clock, ..Default::default() };
         let icon = entry.icon.clone();
@@ -63,6 +67,9 @@ impl IconCache {
         // A sleep or eviction may have replaced this request.
         if !Arc::ptr_eq(&entry.icon, icon) || entry.bytes.is_some() { return; }
         entry.bytes = Some(bytes);
+        if matches!(icon.get(), Some(None)) {
+            entry.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        }
         self.bytes += bytes;
         while self.entries.len() > 512 || self.bytes > 16 * 1024 * 1024 {
             let oldest = self.entries.iter()
@@ -76,6 +83,19 @@ impl IconCache {
 }
 
 static CACHE: LazyLock<Mutex<IconCache>> = LazyLock::new(Default::default);
+
+#[test]
+fn failed_icons_can_be_retried_after_the_deadline() {
+    let mut cache = IconCache::default();
+    let first = cache.acquire("missing");
+    first.set(None).ok().unwrap();
+    cache.finish("missing", &first, 7);
+    assert!(Arc::ptr_eq(&first, &cache.acquire("missing")));
+    cache.entries.get_mut("missing").unwrap().retry_at = Some(std::time::Instant::now());
+    let next = cache.acquire("missing");
+    assert!(!Arc::ptr_eq(&first, &next));
+    assert_eq!(cache.bytes, 0);
+}
 
 #[test]
 fn icon_cache_shares_requests_and_evicts_cold_entries() {
@@ -101,6 +121,13 @@ fn icon_cache_shares_requests_and_evicts_cold_entries() {
     cache.acquire("a");
     cache.finish("a", &a, 42);
     assert_eq!(cache.bytes, 16 * 1024 * 1024);
+}
+
+pub(crate) fn invalidate(path: &str) {
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(entry) = cache.entries.remove(path) {
+        cache.bytes -= entry.bytes.unwrap_or(0);
+    }
 }
 
 pub(crate) fn release_cache() {

@@ -10,7 +10,7 @@ const ROW_ICON_BATCH_SIZE = 24;
 /** @typedef {Omit<SearchResponse, "revision" | "loading" | "note"> & Partial<Pick<SearchResponse, "revision" | "loading" | "note">>} SearchModel */
 
 export function useLauncherSearch({
-  view, query, isSettings, isGrid, onResults, report,
+  view, query, isSettings, isGrid, getSelection, onResults, report,
 }) {
   const historyFilter = ref(/** @type {import("../host/launcher").HistoryFilter} */ ("all"));
   const historyLoading = ref(false);
@@ -68,9 +68,10 @@ export function useLauncherSearch({
         if (request !== requestId) return;
         iconLoad = { indices: [], running: false };
         icons.value = {};
+        const selection = preserveSelection ? getSelection() : null;
         model.value = next;
         appliedRequestId = request;
-        onResults(preserveSelection);
+        onResults(preserveSelection, selection);
         const input = context.value;
         const canPush = isGrid.value && (input ? input.kind === "text" : !!query.value.trim());
         if (canPush) mainPushRevision = next.revision;
@@ -83,7 +84,7 @@ export function useLauncherSearch({
           iconLoad = { indices: [], running: false };
           icons.value = {};
           model.value = { ...model.value, rows: [], revision: undefined };
-          onResults(false);
+          onResults(false, null);
           report(error, true);
         }
       } finally {

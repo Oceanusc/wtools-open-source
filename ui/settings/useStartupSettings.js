@@ -1,7 +1,8 @@
+import { saveError } from "./saveError.js";
 import { ref } from "vue";
 import { launcherHost } from "../host/launcher";
 
-export function useStartupSettings() {
+export function useStartupSettings(report) {
   const startupEnabled = ref(null);
   const startupBusy = ref(false);
   const startupError = ref("");
@@ -29,7 +30,8 @@ export function useStartupSettings() {
       startupEnabled.value = await launcherHost.startupAtLogin(enabled);
     } catch (error) {
       startupEnabled.value = !enabled;
-      startupError.value = String(error);
+      startupError.value = saveError(error);
+      report(startupError.value, true);
     } finally {
       startupBusy.value = false;
     }

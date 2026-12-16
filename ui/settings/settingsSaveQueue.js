@@ -1,3 +1,4 @@
+import { saveError } from "./saveError.js";
 // Serialize host operations and merge writes that have not started yet.
 export function createSettingsSaveQueue({ save, apply, setBusy, report, reload }) {
   const pending = [];
@@ -15,7 +16,7 @@ export function createSettingsSaveQueue({ save, apply, setBusy, report, reload }
             const result = await (job.operation ? job.operation() : save(job.config));
             if (result != null) snapshot = result;
           } catch (error) {
-            report(error, true);
+            report(saveError(error), true);
             snapshot = undefined;
             if (!pending.length) {
               try { snapshot = await reload(); }

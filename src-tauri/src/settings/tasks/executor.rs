@@ -18,7 +18,8 @@ impl Targets {
         let state = app.state::<Mutex<Session>>();
         let (mut entries, prefs) = {
             let session = state.lock().unwrap();
-            (session.catalog.snapshot(), session.prefs.ranking_snapshot())
+            let entries = if session.catalog.is_loading() { Arc::default() } else { session.catalog.snapshot() };
+            (entries, session.prefs.ranking_snapshot())
         };
         if entries.is_empty() { entries = catalog::load().0.into(); }
         let registry = app.state::<Mutex<plugins::Registry>>().lock().unwrap().search_snapshot();

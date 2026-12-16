@@ -27,6 +27,25 @@ async function load() {
   }
 }
 
+const restored = ref(false);
+const confirming = ref(false);
+
+async function restoreBackup() {
+  if (busy.value || restored.value) return;
+  if (!confirming.value) { confirming.value = true; return; }
+  busy.value = true;
+  try {
+    await settingsHost.restoreBackup();
+    restored.value = true;
+    emit("notice", "配置已恢复，请退出并重新启动 WTools");
+  } catch (error) {
+    emit("notice", error, true);
+  } finally {
+    confirming.value = false;
+    busy.value = false;
+  }
+}
+
 async function clearClipboardHistory() {
   if (busy.value) return;
   busy.value = true;
@@ -78,12 +97,44 @@ onMounted(load);
       </div>
       <div class="card data-stat">
         <span class="setting-desc">剪贴板历史记录</span>
-        <strong class="data-value">{{ summary.clipboardCount }} 条</strong>
+        <strong class="data-value">{{ summary.clipboardCount }} 条 · {{ formatBytes(summary.clipboardBytes) }}</strong>
+      </div>
+      <div class="card data-stat">
+        <span class="setting-desc">插件数据库</span>
+        <strong class="data-value">{{ formatBytes(summary.databaseBytes) }}</strong>
+      </div>
+      <div class="card data-stat">
+        <span class="setting-desc">插件 WebView2 数据（含缓存）</span>
+        <strong class="data-value">{{ formatBytes(summary.profileBytes) }}</strong>
       </div>
     </div>
 
+    <div v-if="summary?.runningPlugins.length" class="setting-group">
+      <h3 class="setting-group-title">运行中的插件</h3>
+      <div v-for="(plugin, i) in summary.runningPlugins" :key="i" class="setting-item">
+        <span>{{ plugin.name }}</span>
+        <span>{{ plugin.windows }} 个窗口 · 私有内存 {{ plugin.privateBytes == null ? "暂不可用" : formatBytes(plugin.privateBytes) }}
+          · 数据库及 WebView2 磁盘 {{ formatBytes(plugin.bytes) }}</span>
+      </div>
+    </div>
     <div v-if="summary" class="setting-group">
       <h3 class="setting-group-title">数据目录与清理</h3>
+      <div class="setting-item">
+        <div class="setting-label">
+          <span>加密配置备份 · {{ formatBytes(summary.backupBytes) }}</span>
+          <span class="setting-desc" role="status">
+            {{ restored ? "已恢复，请退出并重新启动 WTools" : summary.recoveryNeeded
+              ? "读取配置失败。恢复时会保留损坏的原文件，重启后生效。"
+              : "设置变更后自动更新，仅限当前 Windows 用户恢复，不含最近使用记录。" }}
+          </span>
+        </div>
+        <div v-if="summary.recoveryNeeded && !restored && summary.backupBytes" class="setting-control">
+          <button v-if="confirming" type="button" class="control-btn" :disabled="busy" @click="confirming = false">取消</button>
+          <button type="button" class="control-btn" :disabled="busy || loading" @click="restoreBackup">
+            {{ confirming ? "确认恢复配置" : "恢复备份" }}
+          </button>
+        </div>
+      </div>
       <div class="setting-item">
         <div class="setting-label">
           <span>本地数据目录</span>

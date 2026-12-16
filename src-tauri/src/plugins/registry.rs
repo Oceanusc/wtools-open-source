@@ -225,10 +225,10 @@ impl Registry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn example() -> Installed {
+    pub(in crate::plugins) fn example() -> Installed {
         let manifest = Manifest::parse(
             &super::super::archive::Package::parse(&bundled::example_archive().unwrap()).unwrap(),
         )

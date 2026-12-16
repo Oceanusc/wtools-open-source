@@ -81,6 +81,7 @@ test("reloads persisted state when the last write fails", async () => {
   const { queue, applied, errors, busy } = fixture(async () => { throw Error("disk full"); });
   await queue.save({ color: "blue" });
   assert.equal(errors.length, 1);
+  assert.equal(errors[0], "设置保存失败，disk full");
   assert.deepEqual(applied, [{ saved: true }]);
   assert.deepEqual(busy, [true, false]);
 });

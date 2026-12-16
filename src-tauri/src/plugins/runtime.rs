@@ -1,3 +1,4 @@
+use crate::launcher::window::set_memory_target;
 use super::{
     archive::Package,
     manifest::{Enter, Manifest, PluginSetting},
@@ -14,6 +15,8 @@ use tauri::{
 };
 
 pub(crate) mod cache;
+#[cfg(test)]
+mod smoke;
 mod protocol;
 pub(super) mod windows;
 pub(super) mod events;
@@ -44,6 +47,12 @@ struct RunningPlugin {
 }
 
 impl Running {
+    pub(crate) fn resources(&self) -> Vec<(String, String, String)> {
+        self.0.lock().unwrap().iter().map(|(label, plugin)| {
+            (plugin.data_id.clone(), plugin.permission_name.clone(), label.clone())
+        }).collect()
+    }
+
     pub fn labels(&self) -> Vec<String> {
         self.0.lock().unwrap().keys().cloned().collect()
     }
@@ -53,6 +62,51 @@ const SCHEME: &str = "zplug";
 const HOST: &str = "zplug.localhost";
 static BRIDGE: LazyLock<String> = LazyLock::new(|| include_str!("bridge.js")
     .replacen("__WTOOLS_AI_FACTORY__", include_str!("bridge-ai.js"), 1));
+
+// Destroying a failed view also runs the normal per-window cleanup for child
+// windows, outstanding requests, schedules and temporary file permissions.
+fn observe_window(window: &tauri::WebviewWindow) {
+    use webview2_com::{ProcessFailedEventHandler, Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    }};
+    use tauri::Emitter;
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let Ok(hwnd) = window.hwnd() else { return };
+    let native = hwnd.0 as usize;
+    let _ = window.with_webview(move |view| unsafe {
+        let Ok(core) = view.controller().CoreWebView2() else { return };
+        let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = Default::default();
+            args.ProcessFailedKind(&mut kind)?;
+            if matches!(kind, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                let Some(window) = app.get_webview_window(&label) else { return Ok(()) };
+                if window.hwnd().is_ok_and(|handle| handle.0 as usize == native) {
+                    let name = permission_name(&app, &label).unwrap_or_else(|| "插件".into());
+                    let _ = app.emit_to("main", "launcher-menu-error", format!("{name} 的网页进程已退出，请重新打开插件"));
+                    let _ = window.destroy();
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        let _ = core.add_ProcessFailed(&handler, &mut token);
+    });
+    let handle = window.app_handle().clone();
+    let target = window.label().to_owned();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(focused) = event {
+            if let Some(view) = handle.get_webview_window(&target) {
+                if *focused || view.is_minimized().unwrap_or(false) {
+                    set_memory_target(&view, !*focused);
+                }
+            }
+        }
+    });
+}
 
 pub fn label(id: &str) -> String {
     format!("plugin-{id}")
@@ -144,6 +198,7 @@ pub(super) fn activate(window: &tauri::WebviewWindow, packet: &Value) -> Result<
     }
     window.eval(format!("window.__wtoolsEnter?.({params});"))
         .map_err(|error| format!("无法进入插件：{error}"))?;
+    set_memory_target(window, false);
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())?;
     events::lifecycle(window.app_handle(), window.label(), "show");
@@ -343,6 +398,8 @@ pub(super) fn ensure_window(
         return Err(format!("无法设置插件窗口：{error}"));
     }
     let handle = app.clone();
+    observe_window(&window);
+    if !visible { set_memory_target(&window, true); }
     let rename_drop = manifest.plugin_setting.rename_drop;
     window.on_window_event(move |event| {
         if rename_drop {
@@ -379,8 +436,10 @@ pub(super) fn todo_sticky_label(label: &str) -> String {
 }
 
 pub(super) fn hide_todo_sticky(app: &AppHandle, label: &str) -> Result<(), String> {
-    app.get_webview_window(label).ok_or("桌面窗口已关闭")?
-        .hide().map_err(|error| error.to_string())
+    let window = app.get_webview_window(label).ok_or("桌面窗口已关闭")?;
+    window.hide().map_err(|error| error.to_string())?;
+    set_memory_target(&window, true);
+    Ok(())
 }
 
 pub(super) fn open_todo_sticky(app: &AppHandle, caller: &str, config: Option<Value>) -> Result<(), String> {
@@ -392,6 +451,7 @@ pub(super) fn open_todo_sticky(app: &AppHandle, caller: &str, config: Option<Val
         window.eval(&script).map_err(|error| error.to_string())?;
         window.set_title(if timer { "ToDo 桌面番茄钟" } else { "ToDo 桌面便签" }).map_err(|error| error.to_string())?;
         window.set_size(tauri::LogicalSize::new(if timer { 400.0 } else { 480.0 }, 500.0)).map_err(|error| error.to_string())?;
+        set_memory_target(&window, false);
         return window.show().map_err(|error| error.to_string());
     }
     let state = app.state::<Running>();
@@ -453,6 +513,7 @@ pub(super) fn open_todo_sticky(app: &AppHandle, caller: &str, config: Option<Val
     match result {
         Ok(window) => {
             let handle = app.clone();
+            observe_window(&window);
             let destroyed_label = label.clone();
             window.on_window_event(move |event| {
                 if matches!(event, WindowEvent::Destroyed) {

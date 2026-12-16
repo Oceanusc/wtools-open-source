@@ -100,6 +100,12 @@ export interface DataSummary {
   configDir: string;
   totalBytes: number;
   pluginCacheBytes: number;
+  backupBytes: number;
+  recoveryNeeded: boolean;
+  databaseBytes: number;
+  clipboardBytes: number;
+  profileBytes: number;
+  runningPlugins: { name: string; windows: number; privateBytes: number | null; bytes: number }[];
   stateBytes: number;
   pluginCount: number;
   clipboardCount: number;
@@ -133,6 +139,7 @@ export const settingsHost = {
     invoke("settings_http_service", { config }),
   debugLogs: (enabled: boolean | null = null, clear: boolean | null = null): Promise<{ enabled: boolean; logs: string[] }> =>
     invoke("settings_debug_logs", { enabled, clear }),
+  restoreBackup: (): Promise<void> => invoke("settings_restore_backup"),
   dataSummary: (): Promise<DataSummary> => invoke("settings_data_summary"),
   clearPluginCache: (): Promise<{ clearedBytes: number; skippedFiles: number }> =>
     invoke("settings_clear_plugin_cache"),

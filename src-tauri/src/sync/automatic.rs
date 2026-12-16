@@ -128,7 +128,7 @@ pub fn sync_auto(
 }
 
 pub fn start_background(app: AppHandle) {
-    std::thread::spawn(move || loop {
+    crate::app::supervise("自动同步", move || loop {
         sync_automatically(&app);
         let manager = app.state::<SyncManager>();
         let state = manager.automatic.lock().unwrap();
@@ -171,7 +171,9 @@ fn sync_automatically(app: &AppHandle) {
     }) {
         return;
     }
-    let result = sync_settings(app, &profile, &account, None, true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+        sync_settings(app, &profile, &account, None, true)))
+        .unwrap_or_else(|_| Err("自动同步异常中止，请检查同步状态后重试".into()));
     record_result(app, &account, &result);
 }
 

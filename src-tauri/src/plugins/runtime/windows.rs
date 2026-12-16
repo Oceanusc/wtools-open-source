@@ -110,6 +110,7 @@ fn create(app: &AppHandle, caller: &str, request: &Value) -> Result<Value, ApiEr
         Err(error) => { super::events::remove(app, &label); state.0.lock().unwrap().remove(&label); return Err(error); }
     };
     let handle = app.clone();
+    super::observe_window(&window);
     let destroyed = label.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::CloseRequested { .. }) { super::events::lifecycle(&handle, &destroyed, "close"); }
@@ -171,13 +172,17 @@ pub(in crate::plugins) fn perform(app: &AppHandle, caller: &str, body: &[u8]) ->
     let native = |result: tauri::Result<()>| result.map(|_| json!(true)).map_err(ApiError::operation);
     match op {
         "show" => {
+            super::set_memory_target(&window, false);
             let result = native(window.show().and_then(|_| window.set_focus()));
             if result.is_ok() { super::events::lifecycle(app, &target, "show"); }
             result
         }
         "hide" => {
             let result = native(window.hide());
-            if result.is_ok() { super::events::lifecycle(app, &target, "hide"); }
+            if result.is_ok() {
+                super::set_memory_target(&window, true);
+                super::events::lifecycle(app, &target, "hide");
+            }
             result
         }
         "close" => native(window.close()),

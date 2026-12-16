@@ -4,7 +4,6 @@ use std::{
     collections::HashSet,
     fs,
     io::Read,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use windows::core::PCWSTR;
@@ -67,7 +66,7 @@ fn app_launch_identity(target: &str, args: &str) -> Option<String> {
     Some(format!("{}:{rest}\0{}", scheme.to_ascii_lowercase(), args.trim()))
 }
 
-fn internet_shortcut_identity(path: &Path) -> Option<String> {
+pub(super) fn internet_shortcut_identity(path: &Path) -> Option<String> {
     const MAX_SHORTCUT_BYTES: u64 = 16 * 1024;
     let mut bytes = Vec::new();
     fs::File::open(path).ok()?.take(MAX_SHORTCUT_BYTES + 1).read_to_end(&mut bytes).ok()?;
@@ -88,7 +87,7 @@ fn internet_shortcut_identity(path: &Path) -> Option<String> {
     app_launch_identity(url, "")
 }
 
-fn app_aliases(info: &shell::AppInfo) -> Vec<String> {
+pub(super) fn app_aliases(info: &shell::AppInfo) -> Vec<String> {
     let mut aliases = Vec::new();
     if let Some(id) = &info.id {
         aliases.push(id.split('!').next().unwrap_or(id).to_owned());
@@ -115,7 +114,7 @@ fn builtin_executable(id: &str) -> Option<&'static str> {
     }
 }
 
-fn app_identity(info: &shell::AppInfo) -> Option<String> {
+pub(super) fn app_identity(info: &shell::AppInfo) -> Option<String> {
     let id = info.id.as_deref().map(str::to_lowercase);
     if let Some(package) = id.as_deref().filter(|id| builtin_executable(id).is_some()) {
         let args = info.arguments.trim();
@@ -200,69 +199,88 @@ pub(super) fn add_windows_settings(entries: &mut Vec<Entry>) {
 }
 
 pub fn load() -> (Vec<Entry>, Option<String>) {
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
+    // A scheduled task may run before the launcher's first snapshot is ready.
+    let mut shortcuts = super::ShortcutIndex::read();
     let shell = shell::Catalog::new();
-    let mut known_app_ids = HashSet::new();
-    for root in platform::start_folders() {
-        let mut pending = vec![root];
-        while let Some(dir) = pending.pop() {
-            let Ok(children) = fs::read_dir(dir) else {
-                continue;
-            };
-            for child in children.flatten() {
-                let Ok(ty) = child.file_type() else { continue };
-                let path = child.path();
-                if ty.is_dir() {
-                    // Directory junctions can loop back to an already scanned folder.
-                    if child
-                        .metadata()
-                        .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
-                    {
-                        pending.push(path);
-                    }
-                    continue;
-                }
-                let ext = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if !matches!(ext.as_str(), "lnk" | "url" | "appref-ms") {
-                    continue;
-                }
-                let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let target = path.to_string_lossy().into_owned();
-                if seen.insert(target.to_lowercase()) {
-                    let info = shell
-                        .as_ref()
-                        .filter(|_| ext == "lnk")
-                        .and_then(|shell| shell.describe_path(&target));
-                    let entry = if let Some(info) = info {
-                        if let Some(id) = &info.id {
-                            known_app_ids.insert(id.to_lowercase());
-                        }
-                        let identity = app_identity(&info);
-                        let mut aliases = app_aliases(&info);
-                        aliases.push(name.to_owned());
-                        let mut entry = Entry::new(info.name, target, "app", aliases);
-                        entry.app_identity = identity;
-                        entry
-                    } else {
-                        let mut entry = Entry::new(name.into(), target, "app", vec![]);
-                        if ext == "url" {
-                            entry.app_identity = internet_shortcut_identity(&path);
-                        }
-                        entry
-                    };
-                    entries.push(entry);
-                }
-            }
+    shortcuts.update(shell.as_ref(), None, false, false);
+    shortcuts.packages = packages(shell);
+    assemble(&mut shortcuts)
+}
+
+pub(super) struct Sources {
+    system: Vec<Entry>,
+    settings: Vec<Entry>,
+    tools: Vec<Entry>,
+    warning: Option<String>,
+}
+
+fn packages(shell: Option<shell::Catalog>) -> Vec<super::shortcuts::Package> {
+    shell.into_iter().flat_map(|catalog| catalog.apps()).map(|(target, info)| {
+        super::shortcuts::Package {
+            target, aliases: app_aliases(&info), identity: app_identity(&info),
+            phonetics: super::phonetics(&info.name), name: info.name,
+            id: info.id.map(|id| id.to_lowercase()),
+        }
+    }).collect()
+}
+
+pub(crate) fn restore(index: &mut super::ShortcutIndex) -> Option<(Vec<Entry>, Option<String>)> {
+    index.populated().then(|| assemble(index))
+}
+
+pub(in crate::launcher) fn refresh(
+    shortcuts: &mut super::ShortcutIndex, roots: Option<&[PathBuf]>, force: bool,
+) -> Option<(Vec<Entry>, Option<String>)> {
+    let shell = shell::Catalog::new();
+    let mut changed = shortcuts.update(shell.as_ref(), roots, force, true);
+    if roots.is_none() {
+        let apps = packages(shell);
+        if apps != shortcuts.packages {
+            shortcuts.packages = apps;
+            changed = true;
+        }
+        shortcuts.sources = None;
+    } else if !changed {
+        return None;
+    }
+    if changed || force {
+        if let Err(error) = shortcuts.save() {
+            crate::settings::debug::push_debug_log(&format!("无法保存应用索引：{error}"));
         }
     }
+    Some(assemble(shortcuts))
+}
 
+fn assemble(shortcuts: &mut super::ShortcutIndex) -> (Vec<Entry>, Option<String>) {
+    let (mut entries, mut seen, known_app_ids) = shortcuts.entries();
+    let sources = shortcuts.sources.get_or_insert_with(sources);
+    entries.extend_from_slice(&sources.system);
+    let mut identities: HashSet<_> = entries.iter().filter_map(|entry| entry.app_identity.clone()).collect();
+    for app in &shortcuts.packages {
+        if !seen.insert(app.target.to_lowercase())
+            || app.id.as_ref().is_some_and(|id| known_app_ids.contains(id))
+            || app.identity.as_ref().is_some_and(|id| !identities.insert(id.clone())) {
+            continue;
+        }
+        let mut entry = Entry::with_phonetics(app.name.clone(), app.target.clone(), "app",
+            app.aliases.clone(), app.phonetics.clone());
+        entry.app_identity.clone_from(&app.identity);
+        entries.push(entry);
+    }
+    if let Some(system) = platform::system() { normalize_builtin_apps(&mut entries, &system); }
+    let existing: HashSet<_> = entries.iter().filter_map(|entry|
+        Some((entry.name.as_str(), entry.app_identity.as_deref()?))).collect();
+    let settings: Vec<_> = sources.settings.iter().filter(|setting|
+        setting.app_identity.as_deref().is_none_or(|id| !existing.contains(&(setting.name.as_str(), id)))
+    ).cloned().collect();
+    entries.extend(settings);
+    entries.extend_from_slice(&sources.tools);
+    entries.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
+    (entries, sources.warning.clone())
+}
+
+fn sources() -> Sources {
+    let mut entries = Vec::new();
     let system = platform::system();
     if let Some(system) = &system {
         for (name, exe, alias) in [
@@ -366,41 +384,9 @@ pub fn load() -> (Vec<Entry>, Option<String>) {
         .map(|(_, id)| id.to_lowercase());
     entries.push(settings);
 
-    if let Some(shell) = shell {
-        let mut known_identities: HashSet<_> = entries
-            .iter()
-            .filter_map(|entry| entry.app_identity.clone())
-            .collect();
-        for (target, info) in shell.apps() {
-            if !seen.insert(target.to_lowercase())
-                || info
-                    .id
-                    .as_ref()
-                    .is_some_and(|id| known_app_ids.contains(&id.to_lowercase()))
-            {
-                continue;
-            }
-            let identity = app_identity(&info);
-            if identity
-                .as_ref()
-                .is_some_and(|id| !known_identities.insert(id.clone()))
-            {
-                continue;
-            }
-            let aliases = app_aliases(&info);
-            let mut entry = Entry::new(info.name, target, "app", aliases);
-            entry.app_identity = identity;
-            entries.push(entry);
-        }
-    }
-
-    // Normalize after enumeration so the packaged target remains selectable
-    // when the user disables the EXE or searches by its package name.
-    if let Some(system) = &system {
-        normalize_builtin_apps(&mut entries, system);
-    }
+    let system = std::mem::take(&mut entries);
     add_windows_settings(&mut entries);
-
+    let settings = std::mem::take(&mut entries);
     let mut warning = None;
     match local_commands::load() {
         Ok(tools) => {
@@ -423,8 +409,7 @@ pub fn load() -> (Vec<Entry>, Option<String>) {
         }
         Err(e) => warning = Some(e),
     }
-    entries.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
-    (entries, warning)
+    Sources { system, settings, tools: entries, warning }
 }
 
 fn normalize_builtin_apps(entries: &mut [Entry], system: &Path) {

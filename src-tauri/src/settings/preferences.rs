@@ -7,6 +7,7 @@ use std::{
 };
 
 const STATE_FILE: &str = "state.json";
+pub(super) const BACKUP: &str = "state.backup.dat";
 const RECENT_LIMIT: usize = 24;
 pub(crate) const PIN_LIMIT: usize = 80;
 
@@ -45,6 +46,7 @@ fn ranking_revision_ignores_unrelated_writes() {
     assert_eq!(snapshot.command_hotkeys["notes"], "F2");
     assert!(snapshot.selection_shortcuts.contains("notes"));
     fs::remove_file(dir.join(STATE_FILE)).unwrap();
+    fs::remove_file(dir.join(BACKUP)).unwrap();
     fs::remove_dir(dir).unwrap();
 }
 
@@ -104,7 +106,47 @@ impl Preferences {
     }
 
     pub fn load() -> Self {
-        Self::from_read(platform::read_config_file(STATE_FILE))
+        let data = platform::read_config_file(STATE_FILE);
+        let existing = data.is_ok();
+        let prefs = Self::from_read(data);
+        if existing && prefs.load_error.is_none() {
+            if let Ok(dir) = platform::config_dir() {
+                if !dir.join(BACKUP).is_file() { prefs.backup(&dir); }
+            }
+        }
+        prefs
+    }
+
+    fn backup(&self, dir: &Path) {
+        let save = || -> Result<(), String> {
+            let mut snapshot = self.clone();
+            snapshot.recent.clear();
+            let mut bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+            let encrypted = crate::sync::account::transform(&mut bytes, true)?;
+            platform::atomic_write(&dir.join(BACKUP), &encrypted).map_err(|e| e.to_string())
+        };
+        if let Err(error) = save() {
+            super::debug::push_debug_log(&format!("无法更新配置备份：{error}"));
+        }
+    }
+
+    pub(super) fn recover(&mut self, dir: &Path) -> Result<(), String> {
+        if self.load_error.is_none() { return Err("配置正常，无需恢复".into()); }
+        let path = dir.join(STATE_FILE);
+        let original = fs::read(&path).map_err(|e| e.to_string())?;
+        if serde_json::from_slice::<Self>(&original).is_ok() {
+            return Err("当前配置已可读取，请重启 WTools".into());
+        }
+        let mut backup = fs::read(dir.join(BACKUP)).map_err(|e| e.to_string())?;
+        let bytes = crate::sync::account::transform(&mut backup, false)?;
+        serde_json::from_slice::<Self>(&bytes).map_err(|e| format!("配置备份无效：{e}"))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        platform::atomic_write(&dir.join(format!("state.corrupt-{stamp}.json")), &original)
+            .map_err(|e| format!("无法保留损坏的原文件：{e}"))?;
+        platform::atomic_write(&path, &bytes).map_err(|e| e.to_string())?;
+        // Keep writes blocked until the registered hotkeys and services reload together.
+        self.load_error = Some("配置已恢复，请重启 WTools 后继续使用".into());
+        Ok(())
     }
 
     fn from_read(data: io::Result<Vec<u8>>) -> Self {
@@ -117,7 +159,7 @@ impl Preferences {
             Err(error) => error.to_string(),
         };
         Self {
-            load_error: Some(format!("无法读取 state.json，已保留原文件。请修复后重启 WTools：{error}")),
+            load_error: Some(format!("无法读取 state.json，已保留原文件。可在「我的数据」恢复备份，或手动修复后重启 WTools：{error}")),
             ..Self::default()
         }
     }
@@ -142,6 +184,10 @@ impl Preferences {
         fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
         platform::atomic_write(&dir.join(STATE_FILE), &bytes).map_err(|error| error.to_string())?;
+        let recent = std::mem::replace(&mut next.recent, self.recent.clone());
+        let backup = next != *self || !dir.join(BACKUP).is_file();
+        next.recent = recent;
+        if backup { next.backup(dir); }
         let changed = self.recent != next.recent || self.pins != next.pins
             || self.panel_pins != next.panel_pins || self.recommendation_pins != next.recommendation_pins
             || self.command_overrides != next.command_overrides
@@ -204,5 +250,28 @@ fn benchmark_repeated_launch() {
         println!("100 repeated launches skip={skip} update_calls={updates} elapsed={:?}", start.elapsed());
     }
     fs::remove_file(dir.join(STATE_FILE)).unwrap();
+    fs::remove_file(dir.join(BACKUP)).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn recovery_keeps_broken_file_and_excludes_recent_history() {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("wtools-recover-{stamp}"));
+    let mut prefs = Preferences::default();
+    prefs.update_in(&dir, |prefs| {
+        prefs.pins.push("calculator".into());
+        prefs.recent.push("private".into());
+    }).unwrap();
+    assert!(prefs.recover(&dir).is_err());
+    let path = dir.join(STATE_FILE);
+    fs::write(&path, b"broken").unwrap();
+    let mut protected = Preferences::from_read(fs::read(&path));
+    protected.recover(&dir).unwrap();
+    assert!(protected.update_in(&dir, |p| p.pins.clear()).is_err());
+    let restored = Preferences::from_read(fs::read(&path));
+    assert_eq!(restored.pins, ["calculator"]);
+    assert!(restored.recent.is_empty());
+    assert!(fs::read_dir(&dir).unwrap().flatten().any(|e| fs::read(e.path()).unwrap() == b"broken"));
+    fs::remove_dir_all(dir).unwrap();
 }

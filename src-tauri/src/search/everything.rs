@@ -40,6 +40,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
 static WINDOW_SESSION: AtomicUsize = AtomicUsize::new(0);
+static LAST_RECOVERY: Mutex<Option<Instant>> = Mutex::new(None);
 static OWNED_ENGINE: Mutex<Option<OwnedEngine>> = Mutex::new(None);
 // Track only the startup of a desktop installation. Never stop it or change its settings.
 static INSTALLED_START: Mutex<Option<(Child, Instant)>> = Mutex::new(None);
@@ -447,6 +448,12 @@ pub(crate) fn index_drive(letter: char) -> Result<bool, String> {
 }
 
 fn connect() -> Result<Option<IpcWindow>, String> {
+    connect_with(start_engine)
+}
+
+fn connect_with(
+    start: impl FnOnce() -> Result<Option<OwnedEngine>, String>,
+) -> Result<Option<IpcWindow>, String> {
     let mut owned = OWNED_ENGINE.lock().unwrap();
     ensure_open()?;
     if let Some(engine) = IpcWindow::new() {
@@ -460,13 +467,23 @@ fn connect() -> Result<Option<IpcWindow>, String> {
         if let Some(status) = process.child.try_wait().map_err(|error| format!("无法读取 Everything 启动状态：{error}"))? {
             let starting = process.starting.is_some();
             *owned = None;
-            if starting { return Err(format!("内置 Everything 在启动时退出（{status}），请点击「搜索」重试")); }
+            let mut recovery = LAST_RECOVERY.lock().unwrap();
+            if recovery.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) {
+                return Err(format!("内置 Everything 反复退出（{status}），请稍后点击「搜索」重试"));
+            }
+            *recovery = Some(Instant::now());
+            crate::settings::debug::push_debug_log(if starting { "内置 Everything 启动中断，正在重试" } else { "Everything 已退出，正在重新连接" });
         } else if process.starting.is_some_and(|started| started.elapsed() >= START_TIMEOUT) {
             return Err("内置 Everything 启动超时，请关闭本地搜索窗口后重试".into());
         } else {
             return Ok(None);
         }
     }
+    *owned = start()?;
+    Ok(None)
+}
+
+fn start_engine() -> Result<Option<OwnedEngine>, String> {
     let mut pending = INSTALLED_START.lock().unwrap();
     if let Some((child, started)) = pending.as_mut() {
         if matches!(child.try_wait(), Ok(None)) {
@@ -482,8 +499,7 @@ fn connect() -> Result<Option<IpcWindow>, String> {
     let ntfs = installed::service_running();
     let (executable, directory) = prepare_runtime(ntfs)
         .map_err(|error| format!("无法准备内置 Everything：{error}"))?;
-    *owned = Some(spawn(&executable, &directory, ntfs)?);
-    Ok(None)
+    spawn(&executable, &directory, ntfs).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -616,7 +632,21 @@ pub(crate) fn search(
     let Some(engine) = connect()? else {
         return Ok(FilePage::pending(FilePageStatus::Starting));
     };
-    match engine_message(&engine, WM_USER, EVERYTHING_IPC_IS_DB_LOADED) {
+    let result = query(&engine, search, drive_filter, order, page, index_only);
+    // Retry only a lost IPC window. A slow but live instance must not be restarted.
+    if (result.is_err() || matches!(&result, Ok(page) if matches!(page.status,
+        FilePageStatus::Unresponsive | FilePageStatus::QueryTimeout)))
+        && IpcWindow::new().is_none() {
+        ensure_open()?;
+        connect()?;
+        return Ok(FilePage::pending(FilePageStatus::Starting));
+    }
+    result
+}
+
+fn query(engine: &IpcWindow, search: String, drive_filter: String, order: Order, page: u32, index_only: bool)
+    -> Result<FilePage, String> {
+    match engine_message(engine, WM_USER, EVERYTHING_IPC_IS_DB_LOADED) {
         Err(_) => return Ok(FilePage::pending(FilePageStatus::Unresponsive)),
         Ok(0) => return Ok(FilePage::pending(FilePageStatus::Indexing)),
         Ok(_) if index_only => return Ok(FilePage::pending(FilePageStatus::Indexed)),
@@ -699,7 +729,7 @@ pub(crate) fn search(
     };
     let suggest_ntfs = drive_empty && is_fixed_ntfs(&drive_filter);
     let can_index_drive = drive_empty && OWNED_ENGINE.lock().unwrap().as_ref()
-        .is_some_and(|process| process.owns(&engine) && !(process.ntfs && suggest_ntfs));
+        .is_some_and(|process| process.owns(engine) && !(process.ntfs && suggest_ntfs));
     Ok(FilePage {
         rows,
         total,
@@ -709,4 +739,63 @@ pub(crate) fn search(
         suggest_ntfs,
         can_index_drive,
     })
+}
+
+#[test]
+#[ignore = "requires an idle Everything IPC slot and an isolated portable profile"]
+fn isolated_engine_recovery() {
+    let name = format!("WToolsTest{}", std::process::id());
+    let root = std::env::temp_dir().join(format!("{name}-{}", chrono::Utc::now().timestamp_millis()));
+    let files = root.join("files");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("wtools-recovery.txt"), "fixture").unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(PORTABLE)).unwrap();
+    let mut exe = Vec::new();
+    archive.by_name("everything.exe").unwrap().read_to_end(&mut exe).unwrap();
+    let executable = root.join("Everything.exe");
+    fs::write(&executable, exe).unwrap();
+    let ini = root.join("Everything.ini");
+    fs::write(&ini, format!(concat!(
+        "\u{feff}[Everything]\r\napp_data=0\r\nrun_as_admin=0\r\nshow_tray_icon=0\r\n",
+        "check_for_updates_on_startup=0\r\nauto_include_fixed_volumes=0\r\n",
+        "auto_include_removable_volumes=0\r\nfolders={}\r\nfolder_monitor_changes=0\r\n"
+    ), folder_value(&files.to_string_lossy()))).unwrap();
+    // 1.4 uses a different named IPC class from the crate. Use the same default
+    // slot as production, refusing to interact with any existing desktop instance.
+    assert!(IpcWindow::new().is_none(), "Everything is already open");
+    struct Shutdown;
+    impl Drop for Shutdown {
+        fn drop(&mut self) { shutdown(); }
+    }
+    let _cleanup = Shutdown;
+    let start = || {
+        let child = Command::new(&executable).arg("-config").arg(&ini)
+            .arg("-db").arg(root.join("Everything.db")).args(["-first-instance", "-startup"])
+            .current_dir(&root).spawn().map_err(|e| e.to_string())?;
+        Ok(Some(OwnedEngine { child, starting: Some(Instant::now()), ntfs: false }))
+    };
+    window_opening();
+    let mut runs = 0;
+    for _ in 0..2 {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+            let Some(engine) = connect_with(start).unwrap() else { continue };
+            let ours = OWNED_ENGINE.lock().unwrap().as_ref().is_some_and(|process| process.owns(&engine));
+            assert!(ours, "another engine took the IPC slot");
+            let result = query(&engine, "wtools-recovery.txt".into(), String::new(), Order::NameAscending, 0, false);
+            if result.is_ok_and(|page| page.rows.iter().any(|row| row.name == "wtools-recovery.txt")) {
+                runs += 1;
+                break;
+            }
+        }
+        // The controller retains the process handle as it would after an external exit.
+        if let Some(engine) = IpcWindow::new() {
+            let stopped = OWNED_ENGINE.lock().unwrap().as_ref().unwrap().stop(&engine);
+            stopped.unwrap();
+        }
+    }
+    assert!(connect_with(start).is_err(), "rapid repeated exits must stop automatic retries");
+    WINDOW_OPEN.store(false, Ordering::Release);
+    assert_eq!(runs, 2);
 }

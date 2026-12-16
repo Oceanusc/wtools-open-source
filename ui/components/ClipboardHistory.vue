@@ -178,7 +178,7 @@ function pointerEnd() {
 }
 
 function onKeydown(event) {
-  if (event.defaultPrevented || event.isComposing) return;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
   const searching = event.target === input.value;
   const browsing = event.target === list.value;

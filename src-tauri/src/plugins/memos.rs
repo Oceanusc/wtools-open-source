@@ -6,7 +6,6 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::{Condvar, Mutex},
-    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
@@ -312,7 +311,7 @@ pub(super) fn serve(app: &AppHandle, label: &str, access: bool, body: &[u8]) -> 
 }
 
 pub(crate) fn start(app: AppHandle) {
-    thread::spawn(move || loop {
+    crate::app::supervise("备忘提醒", move || loop {
         let memos = app.state::<Memos>();
         for plugin in &memos.stores {
             plugin.store.lock().unwrap().flush_delivery();

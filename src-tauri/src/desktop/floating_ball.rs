@@ -2,7 +2,7 @@ use crate::{launcher::window, platform::menu_icons::MenuIcon, app::session::Sess
 use std::sync::Mutex;
 use tauri::{
     menu::{IconMenuItem, Menu, MenuEvent, PredefinedMenuItem},
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WebviewWindowBuilder,
 };
 
 const LABEL: &str = "floating-ball";
@@ -12,16 +12,26 @@ const MENU_RESTART: &str = "floating-ball-restart";
 const MENU_QUIT: &str = "floating-ball-quit";
 
 pub(crate) fn init(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(LABEL) else { return };
-    // Reapply the fixed client size after Windows creates the native window.
+    if app.state::<Mutex<Session>>().lock().unwrap().prefs.wake.floating_ball {
+        set_visible(app, true);
+    }
+}
+
+// WebView2 creation may need the UI thread to pump messages.
+fn create_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    static CREATE: Mutex<()> = Mutex::new(());
+    let _guard = CREATE.lock().unwrap();
+    if let Some(window) = app.get_webview_window(LABEL) { return Ok(window); }
+    let config = app.config().app.windows.iter().find(|window| window.label == LABEL)
+        .ok_or("找不到悬浮球窗口配置")?;
+    let window = WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| format!("无法创建悬浮球：{error}"))?;
     let _ = window.set_size(LogicalSize::new(56, 56));
     place(&window);
     let menu_app = app.clone();
     window.on_menu_event(move |_window, event| handle_menu_event(&menu_app, event));
-    let enabled = app.state::<Mutex<Session>>().lock().unwrap().prefs.wake.floating_ball;
-    if enabled {
-        let _ = window.show();
-    }
+    Ok(window)
 }
 
 fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
@@ -35,7 +45,11 @@ fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
             let mut session = state.lock().unwrap();
             let mut config = session.prefs.wake.clone();
             config.floating_ball = false;
-            let _ = config.save(&mut session.prefs);
+            if let Err(error) = config.save(&mut session.prefs) {
+                drop(session);
+                let _ = app.emit_to("main", "launcher-menu-error", error);
+                return;
+            }
             drop(session);
             set_visible(app, false);
         }
@@ -51,12 +65,32 @@ fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
 }
 
 pub(crate) fn set_visible(app: &AppHandle, enabled: bool) {
-    let Some(window) = app.get_webview_window(LABEL) else { return };
-    if enabled {
-        let _ = window.show();
-    } else {
-        let _ = window.hide();
+    if !enabled {
+        if let Some(window) = app.get_webview_window(LABEL) {
+            let _ = window.hide();
+            window::set_memory_target(&window, true);
+        }
+        return;
     }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let window = match create_window(&app) {
+            Ok(window) => window,
+            Err(error) => {
+                let _ = app.emit_to("main", "launcher-menu-error", error);
+                return;
+            }
+        };
+        let _ = app.run_on_main_thread(move || {
+            // The user may already have disabled it while the WebView was starting.
+            if window.state::<Mutex<Session>>().lock().unwrap().prefs.wake.floating_ball {
+                window::set_memory_target(&window, false);
+                let _ = window.show();
+            } else {
+                window::set_memory_target(&window, true);
+            }
+        });
+    });
 }
 
 fn place(window: &WebviewWindow) {

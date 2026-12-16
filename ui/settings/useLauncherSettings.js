@@ -9,7 +9,7 @@ export function useLauncherSettings(report) {
     updates: useLauncherUpdates(report),
     appearance: useAppearanceSettings(report),
     general: useGeneralSettings(report),
-    startup: useStartupSettings(),
+    startup: useStartupSettings(report),
     clipboard: useClipboardRetentionSettings(report),
   };
 }

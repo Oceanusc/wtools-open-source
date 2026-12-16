@@ -1,3 +1,4 @@
+import { saveError } from "./saveError.js";
 import { ref } from "vue";
 import { launcherHost } from "../host/launcher";
 
@@ -27,7 +28,9 @@ export function useClipboardRetentionSettings(report) {
       retentionDays.value = savedRetentionDays.value;
       report("已保存剪贴板历史保留天数");
     } catch (error) {
-      retentionError.value = String(error);
+      retentionDays.value = savedRetentionDays.value;
+      retentionError.value = saveError(error);
+      report(retentionError.value, true);
     } finally {
       retentionSaving.value = false;
     }

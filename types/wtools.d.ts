@@ -65,7 +65,7 @@ export interface AsyncDatabase {
   /** 删除已有文档必须携带最新修订号。 */
   remove(doc: StoredDocument): Promise<DatabaseResult>;
   remove(id: string, rev: string): Promise<DatabaseResult>;
-  allDocs(filter?: string | string[]): Promise<StoredDocument[]>;
+  allDocs(filter?: string | string[], options?: { offset?: number; limit?: number }): Promise<StoredDocument[]>;
   /** 按顺序处理，冲突/参数错误按项返回；整个批次一次落盘。删除传 _deleted: true 和最新 _rev。 */
   bulkDocs(docs: (DatabaseDocument & { _deleted?: boolean })[]): Promise<DatabaseResult[]>;
   postAttachment(id: string, data: BinaryData | string, contentType?: string): Promise<DatabaseResult>;
@@ -79,7 +79,7 @@ export interface Database {
   put(doc: DatabaseDocument): DatabaseResult;
   remove(doc: StoredDocument): DatabaseResult;
   remove(id: string, rev: string): DatabaseResult;
-  allDocs(filter?: string | string[]): StoredDocument[];
+  allDocs(filter?: string | string[], options?: { offset?: number; limit?: number }): StoredDocument[];
   bulkDocs(docs: (DatabaseDocument & { _deleted?: boolean })[]): DatabaseResult[];
   /** 手动同步文档和 dbStorage；每次需用户确认，附件和本地文件不包含在内。 */
   sync(resolution?: { revision: string; useRemote: boolean }): Promise<DatabaseSyncResult>;

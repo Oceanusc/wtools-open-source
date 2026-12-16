@@ -10,8 +10,15 @@ export function useLauncherActions({
   function run(index, elevated = false) {
     return perform(() => withCurrentResults(async (revision) => {
       if (!rows.value[index]) return;
-      const outcome = await launcherHost.execute({ revision, index, elevated });
-      await applyOutcome(outcome);
+      const row = rows.value[index];
+      const loading = row.kind === "plugin" ? setTimeout(() => report(`正在打开 ${row.title}…`), 350) : undefined;
+      try {
+        const outcome = await launcherHost.execute({ revision, index, elevated });
+        clearTimeout(loading);
+        await applyOutcome(outcome);
+      } finally {
+        clearTimeout(loading);
+      }
     }));
   }
 
@@ -44,7 +51,7 @@ export function useLauncherActions({
   }
 
   function executeFromInput(event) {
-    if (isSettings.value) return;
+    if (isSettings.value || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (event.repeat) return;
     const input = event.target;

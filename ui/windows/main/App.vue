@@ -57,7 +57,9 @@ const searchHeaderHeight = computed(() => compactHeader.value ? 44 : 58);
 const isGrid = computed(() => view.value === "launch" && !listMode.value);
 const isSettings = computed(() => isSettingsView(view.value));
 const launcherSearch = useLauncherSearch({
-  view, query, isSettings, isGrid, onResults: (keepSelection) => applySearchSelection(keepSelection), report,
+  view, query, isSettings, isGrid, report,
+  getSelection: () => navigation.currentSelection(),
+  onResults: (keep, selection) => applySearchSelection(keep, selection),
 });
 const {
   model, historyFilter, historyLoading, rows, context, icons, mainPushGroups, refresh,
@@ -294,7 +296,7 @@ onBeforeUnmount(() => {
       <div class="search-box-wrapper">
         <SearchBox ref="search" v-model="query" :placeholder="searchPlaceholder || '搜索应用或输入命令'" :context="context"
           :avatar-url="avatarDataUrl" :compact="compactHeader" :has-results="isGrid ? navigationGrid.length > 0 : listCommands.length > 0" :active-option="activeOption"
-          @clear="dismissContext" @execute="executeFromInput" @settings="changeView('settings')" @menu="toggleMenu(!menuOpen)" />
+          @composing="launcherSearch.cancelEnter" @clear="dismissContext" @execute="executeFromInput" @settings="changeView('settings')" @menu="toggleMenu(!menuOpen)" />
       </div>
 
       <div v-if="updatePrompt" ref="updateBanner" class="app-update">

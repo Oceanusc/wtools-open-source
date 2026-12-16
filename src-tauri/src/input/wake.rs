@@ -179,7 +179,6 @@ pub fn place(window: &WebviewWindow, config: &Config, foreground: Option<(f64, f
     let width = ((800.0 * scale).round() as u32).min(area.size.width);
     let height = ((dip_height * scale).round() as u32).min(area.size.height);
     let remaining_width = area.size.width.saturating_sub(width) as i32;
-    let remaining_height = area.size.height.saturating_sub(height) as i32;
     let origin = area.position;
     let layout_height = (600.0 * scale).round() as u32;
     let center_y = (area.size.height.saturating_sub(layout_height) / 2) as i32;
@@ -191,10 +190,48 @@ pub fn place(window: &WebviewWindow, config: &Config, foreground: Option<(f64, f
         None
     };
     let position = saved.unwrap_or(centered);
-    let position = PhysicalPosition::new(
-        position.x.clamp(origin.x, origin.x.saturating_add(remaining_width)),
-        position.y.clamp(origin.y, origin.y.saturating_add(remaining_height)),
-    );
+    let position = clamp_position(position, origin, area.size, PhysicalSize::new(width, height));
     let _ = window.set_position(position);
     let _ = window.set_size(PhysicalSize::new(width, height));
+}
+
+// Use the new monitor's physical work area, including negative desktop origins.
+pub(crate) fn fit_work_area(window: &tauri::Window) {
+    if window.is_maximized().unwrap_or(true) || window.is_minimized().unwrap_or(true) { return; }
+    let Ok(Some(monitor)) = window.current_monitor() else { return };
+    let area = monitor.work_area();
+    let (Ok(position), Ok(outer), Ok(inner)) = (window.outer_position(), window.outer_size(), window.inner_size()) else { return };
+    let width = outer.width.min(area.size.width);
+    let height = outer.height.min(area.size.height);
+    if width != outer.width || height != outer.height {
+        let _ = window.set_size(PhysicalSize::new(
+            inner.width.saturating_sub(outer.width - width).max(1),
+            inner.height.saturating_sub(outer.height - height).max(1),
+        ));
+    }
+    let next = clamp_position(position, area.position, area.size, PhysicalSize::new(width, height));
+    if next != position { let _ = window.set_position(next); }
+}
+
+fn clamp_position(
+    position: PhysicalPosition<i32>, origin: PhysicalPosition<i32>,
+    available: PhysicalSize<u32>, size: PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    PhysicalPosition::new(
+        position.x.clamp(origin.x, origin.x.saturating_add(available.width.saturating_sub(size.width) as i32)),
+        position.y.clamp(origin.y, origin.y.saturating_add(available.height.saturating_sub(size.height) as i32)),
+    )
+}
+
+#[test]
+fn dpi_change_keeps_windows_inside_negative_monitor_work_areas() {
+    let origin = PhysicalPosition::new(-1920, -120);
+    let area = PhysicalSize::new(1920, 1040);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let size = PhysicalSize::new((800.0 * scale) as u32, (600.0 * scale) as u32);
+        let next = clamp_position(PhysicalPosition::new(-30, 900), origin, area, size);
+        assert_eq!(next.x, -(size.width as i32));
+        assert_eq!(next.y, (920 - size.height as i32).max(-120));
+        assert_eq!(clamp_position(next, origin, area, size), next);
+    }
 }

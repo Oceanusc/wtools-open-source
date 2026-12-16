@@ -101,7 +101,7 @@ fn due(task: &Task, now: DateTime<Local>) -> bool {
 }
 
 pub(crate) fn start(app: AppHandle) {
-    std::thread::spawn(move || loop {
+    crate::app::supervise("插件调度", move || loop {
         let candidates: Vec<_> = app.state::<Mutex<Registry>>().lock().unwrap().installed.iter().filter(|p| p.available()).map(|p| (p.id.clone(),p.manifest.name.clone())).collect();
         let allowed: HashSet<_> = candidates.into_iter().filter(|(_,name)| super::permissions::plugin_allows(&app,name,"shell")).map(|(id,_)|id).collect();
         let now = Local::now();
@@ -133,7 +133,8 @@ pub(crate) fn start(app: AppHandle) {
         for task in claimed {
             let handle = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let result = execute(&handle, &task);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(&handle, &task)))
+                    .unwrap_or_else(|_| Err(ApiError::operation("插件任务异常中止，请检查插件日志")));
                 let mut engine = ENGINE.0.lock().unwrap();
                 let mut next = engine.tasks.clone();
                 if let Some(current) = next.iter_mut().find(|current| current.plugin == task.plugin && current.code == task.code && current.in_flight == task.in_flight) {

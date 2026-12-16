@@ -588,12 +588,12 @@
     try {
       await pageRegistered;
       if (signal.aborted) throw cancelled();
+      signal.addEventListener("abort", abort, {once:true});
       const started = await fetch("/_wtools/network-stream/start", {
         method:"POST", headers:{"X-WTools-Request":btoa(encoded), "X-WTools-Page":pageToken}, body,
       });
       protocolValue(started.status, await started.json());
-      signal.addEventListener("abort", abort, {once:true});
-      if (signal.aborted) { abort(); throw cancelled(); }
+      if (signal.aborted) throw cancelled();
       let first;
       do { first = await read(); } while (!first.metadata && !first.done);
       if (!first.metadata) throw apiError("ERR_INVALID_RESPONSE", "流式响应缺少元数据");
@@ -669,11 +669,13 @@
         body: JSON.stringify({ id }), keepalive: true,
       }).catch(() => {});
     };
+    await pageRegistered;
+    checkAbort();
     signal.addEventListener("abort", cancel, { once: true });
     try {
       checkAbort();
       const response = await fetch("/_wtools/network-request", {
-        method: "POST", headers: { "X-WTools-Request": btoa(encoded) }, body, signal,
+        method: "POST", headers: { "X-WTools-Request": btoa(encoded), "X-WTools-Page": pageToken }, body, signal,
       });
       if (!response.ok) {
         const failure = await response.json().catch(() => null);

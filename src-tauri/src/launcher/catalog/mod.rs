@@ -6,9 +6,13 @@ use std::{cmp::Reverse, collections::{BinaryHeap, HashMap, HashSet}, path::Path,
 
 pub const DEFAULT_TOOLS: &str = include_str!("../../../resources/tools.example.json");
 mod discovery;
+mod shortcuts;
 mod payload;
 
 pub use discovery::load;
+pub(super) use discovery::refresh;
+pub(crate) use discovery::restore;
+pub(crate) use shortcuts::ShortcutIndex;
 pub use payload::Payload;
 use payload::TEXT_LIMIT;
 
@@ -118,7 +122,7 @@ pub(crate) fn key(s: &str) -> String {
         .collect()
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Phonetics {
     full: String,
     initials: String,
@@ -182,7 +186,7 @@ fn byte_mask(text: &str) -> u64 {
     text.bytes().fold(0, |mask, byte| mask | (1u64 << (byte & 63)))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     name: String,
     target: String,
@@ -199,8 +203,12 @@ pub struct Entry {
 
 impl Entry {
     fn new(name: String, target: String, kind: &'static str, aliases: Vec<String>) -> Self {
+        let phonetics = phonetics(&name);
+        Self::with_phonetics(name, target, kind, aliases, phonetics)
+    }
+
+    fn with_phonetics(name: String, target: String, kind: &'static str, aliases: Vec<String>, mut phonetics: Phonetics) -> Self {
         let lookup = key(&name);
-        let mut phonetics = phonetics(&name);
         // The literal lookup is always tried first. Avoid storing/scanning it twice.
         if phonetics.full == lookup {
             phonetics.full = String::new();

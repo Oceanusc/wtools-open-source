@@ -127,6 +127,8 @@ mod cache_tests {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_key: Option<String>,
     kind: &'static str,
     title: String,
     detail: String,
@@ -184,7 +186,7 @@ impl HistoryPreview {
             ),
             history::Stored::Image(image) => (
                 format!("{} × {}", image.width, image.height), None, None,
-                if full { record.thumbnail().map(str::to_owned) } else { None },
+                if full { record.thumbnail() } else { None },
             ),
         };
         Self {
@@ -244,6 +246,7 @@ impl UiRow {
         let pin_order = key.and_then(|key| prefs.pins.iter().position(|item| item == key));
 
         Self {
+            selection_key: row.command_id().or_else(|| row.key.as_deref()).map(str::to_owned),
             kind: row.kind,
             title: catalog::shorten(&row.title, 180),
             detail: catalog::shorten(&row.detail, 300),

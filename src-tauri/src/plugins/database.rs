@@ -2,8 +2,9 @@ use crate::plugins::api_error::ApiError;
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque}, fs, io::Read, path::{Path, PathBuf},
+    collections::{BTreeMap, VecDeque}, fs, io::{Read, Write}, path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak}, time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, http::Response};
@@ -21,6 +22,12 @@ struct Store {
     #[serde(default)]
     sequence: u64,
     migrated: bool,
+    #[serde(skip)]
+    journal_bytes: usize,
+    #[serde(skip)]
+    interrupted: bool,
+    #[serde(skip)]
+    fingerprint: Sha256,
     documents: BTreeMap<String, Value>,
     values: BTreeMap<String, Value>,
 }
@@ -205,6 +212,7 @@ fn apply(store: &mut Store, request: &Value) -> Result<(Value, bool), ApiError> 
             if serde_json::to_vec(value).map_err(ApiError::operation)?.len() > DOCUMENT_LIMIT {
                 return Err(ApiError::limit("单项设置不能超过 1 MiB"));
             }
+            if store.values.get(id) == Some(value) { return Ok((Value::Null, false)); }
             store.values.insert(id.to_owned(), value.clone());
             Ok((Value::Null, true))
         }
@@ -225,35 +233,153 @@ fn read_store(path: &Path, read_only: bool) -> Result<(Store, Option<FileStamp>)
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Store::default(), None)),
         Err(e) => return Err(ApiError::io(e)),
     };
-    let stamp = if read_only { FileStamp::read(&file) } else { None };
-    if let Some(entry) = cached {
-        if Some(&entry.stamp) == stamp.as_ref() { return Ok((entry.store, stamp)); }
+    let stamp = FileStamp::read(&file);
+    if read_only && cached.as_ref().is_some_and(|entry| Some(&entry.stamp) == stamp.as_ref()) {
+        return Ok((cached.unwrap().store, stamp));
     }
     let mut bytes = Vec::new();
-    file.take((STORE_LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(ApiError::io)?;
-    if bytes.len() > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
-    let store = serde_json::from_slice::<Store>(&bytes)
-        .map_err(|e| ApiError::new("ERR_DATA_CORRUPT", format!("数据库损坏，已保留原文件：{e}")))?;
+    file.take((STORE_LIMIT + JOURNAL_LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(ApiError::io)?;
+    if bytes.len() > STORE_LIMIT + JOURNAL_LIMIT { return Err(ApiError::limit("插件数据库超过容量上限")); }
+    // Check the actual bytes on writes, including external edits that preserved timestamps.
+    // A match avoids rebuilding every document and replaying the journal on each small write.
+    let fingerprint = Sha256::new().chain_update(&bytes);
+    if let Some(entry) = cached {
+        if entry.store.fingerprint.clone().finalize() == fingerprint.clone().finalize() {
+            return Ok((entry.store, stamp));
+        }
+    }
+    let mut stream = serde_json::Deserializer::from_slice(&bytes).into_iter::<Store>();
+    let mut store = stream.next().ok_or_else(corrupt)?.map_err(|_| corrupt())?;
+    store.fingerprint = fingerprint;
+    let offset = stream.byte_offset();
+    if offset > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
+    let mut tail = &bytes[offset..];
+    store.journal_bytes = tail.len();
+    // A frame ends in a newline. Never apply a partial append after a power loss.
+    while !tail.iter().all(u8::is_ascii_whitespace) {
+        // Legacy pretty-printed JSON and an interrupted prefix may leave whitespace.
+        while tail.first().is_some_and(u8::is_ascii_whitespace) && !tail.starts_with(b"\nW") {
+            tail = &tail[1..];
+        }
+        let Some(body) = tail.strip_prefix(b"\nWT1 ") else {
+            if b"\nWT1 ".starts_with(tail) { store.interrupted = true; break; }
+            return Err(corrupt());
+        };
+        let Some(end) = body.iter().position(|&byte| byte == b'\n') else {
+            store.interrupted = true;
+            break;
+        };
+        let line = &body[..end];
+        let payload = line.get(65..).ok_or_else(corrupt)?;
+        if line[64] != b' ' || super::digest(payload).as_bytes() != &line[..64] { return Err(corrupt()); }
+        let delta: Delta = serde_json::from_slice(payload).map_err(|_| corrupt())?;
+        if store.sequence.checked_add(1) != Some(delta.sequence) { return Err(corrupt()); }
+        store.sequence = delta.sequence;
+        for (id, value) in delta.entries {
+            let map = if delta.storage { &mut store.values } else { &mut store.documents };
+            match value {
+                Change::Set(value) => { map.insert(id, value); }
+                Change::Remove => { map.remove(&id); }
+            }
+        }
+        tail = &body[end + 1..];
+    }
     validate(&store)?;
+    if bytes.len() > STORE_LIMIT - 256 { check_size(&store)?; }
     Ok((store, stamp))
+}
+
+const JOURNAL_LIMIT: usize = 1024 * 1024;
+
+fn corrupt() -> ApiError {
+    ApiError::new("ERR_DATA_CORRUPT", "数据库或增量记录损坏，已保留原文件，请从备份恢复")
+}
+
+#[derive(Serialize, Deserialize)]
+enum Change { Set(Value), Remove }
+
+#[derive(Serialize, Deserialize)]
+struct Delta {
+    sequence: u64,
+    storage: bool,
+    entries: BTreeMap<String, Change>,
+}
+
+fn check_size(store: &Store) -> Result<(), ApiError> {
+    #[derive(Default)]
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut size = Counter::default();
+    serde_json::to_writer(&mut size, store).map_err(ApiError::operation)?;
+    if size.0 > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
+    Ok(())
+}
+
+fn commit(path: &Path, store: &mut Store, request: &Value, result: &Value) -> Result<(), ApiError> {
+    let op = request["op"].as_str().unwrap_or_default();
+    if store.sequence > 1 && op != "migrate" && !store.interrupted && store.journal_bytes < JOURNAL_LIMIT {
+        let storage = op.starts_with("kv");
+        let records = if storage { &store.values } else { &store.documents };
+        let mut entries = BTreeMap::new();
+        let mut capture = |id: &str| {
+            let change = records.get(id).cloned().map(Change::Set).unwrap_or(Change::Remove);
+            entries.insert(id.to_owned(), change);
+        };
+        if let Some(results) = result.as_array() {
+            for row in results.iter().filter(|row| row["ok"] == true) {
+                capture(row["id"].as_str().ok_or_else(corrupt)?);
+            }
+        } else {
+            capture(result.get("id").unwrap_or(&request["id"]).as_str().ok_or_else(corrupt)?);
+        }
+        let delta = Delta { sequence: store.sequence, storage, entries };
+        let payload = serde_json::to_vec(&delta).map_err(ApiError::operation)?;
+        let mut frame = format!("\nWT1 {} ", super::digest(&payload)).into_bytes();
+        frame.extend(payload);
+        frame.push(b'\n');
+        if store.journal_bytes + frame.len() <= JOURNAL_LIMIT {
+            let mut file = fs::OpenOptions::new().append(true).open(path).map_err(ApiError::io)?;
+            let length = file.metadata().map_err(ApiError::io)?.len();
+            // Frames always include more bytes than the fields they add. Allow
+            // extra room for default fields omitted by legacy snapshots.
+            if length + frame.len() as u64 > (STORE_LIMIT - 256) as u64 { check_size(store)?; }
+            file.write_all(&frame).and_then(|_| file.sync_data()).map_err(ApiError::io)?;
+            store.fingerprint.update(&frame);
+            store.journal_bytes += frame.len();
+            return Ok(());
+        }
+    }
+    let bytes = serde_json::to_vec(store).map_err(ApiError::operation)?;
+    if bytes.len() > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
+    fs::create_dir_all(path.parent().ok_or("无效的数据库目录")?).map_err(ApiError::io)?;
+    platform::atomic_write(path, &bytes).map_err(ApiError::io)?;
+    store.fingerprint = Sha256::new().chain_update(&bytes);
+    store.journal_bytes = 0;
+    store.interrupted = false;
+    Ok(())
 }
 
 fn execute_with_change(path: &Path, request: &Value, publish: impl FnOnce(Value)) -> Result<Value, ApiError> {
     let lock = database_lock(path);
     let _guard = lock.lock().map_err(|_| "数据库写入锁不可用")?;
     let read_only = matches!(request["op"].as_str(), Some("get" | "kvGet" | "migrationState"));
-    let (mut store, stamp) = read_store(path, read_only)?;
+    let (mut store, mut stamp) = read_store(path, read_only)?;
     let (result, changed) = apply(&mut store, request)?;
     if changed {
         store.sequence = store.sequence.checked_add(1).ok_or_else(|| ApiError::limit("数据库变更序号超过上限"))?;
-        let bytes = serde_json::to_vec(&store).map_err(ApiError::operation)?;
-        if bytes.len() > STORE_LIMIT { return Err(ApiError::limit("插件数据库超过 16 MiB 上限")); }
-        fs::create_dir_all(path.parent().ok_or("无效的数据库目录")?).map_err(ApiError::io)?;
-        platform::atomic_write(path, &bytes).map_err(ApiError::io)?;
+        commit(path, &mut store, request, &result)?;
+        stamp = fs::File::open(path).ok().and_then(|file| FileStamp::read(&file));
         let op = request["op"].as_str().unwrap_or("");
         let scope = if op.starts_with("kv") { "storage" } else if op == "migrate" { "all" } else { "documents" };
         publish(json!({"scope": scope, "operation": op, "id": result.get("id").unwrap_or(&request["id"]), "rev": result.get("rev"), "sequence": store.sequence}));
-    } else if let Some(stamp) = stamp {
+    }
+    if let Some(stamp) = stamp {
         remember(CachedStore { path: path.to_owned(), stamp, store });
     }
     Ok(result)
@@ -502,6 +628,55 @@ mod tests {
         assert!(execute(&second, &json!({"op": "kvGet", "id": "key"})).unwrap().is_null());
         fs::remove_file(first).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn append_replay_compaction_and_integrity() {
+        let root = std::env::temp_dir().join(format!("wtools-delta-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = root.join("data.json");
+        execute(&path, &json!({"op":"kvSet","id":"large","value":"x".repeat(200_000)})).unwrap();
+        let base = fs::read(&path).unwrap();
+        let set = json!({"op":"kvSet","id":"null","value":null});
+        execute(&path, &set).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.starts_with(&base) && bytes.len() < base.len() + 256);
+        execute_with_change(&path, &set, |_| panic!("unchanged")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let result = execute(&path, &json!({"op":"bulkDocs","docs":[{"_id":"one"},{"_id":"two"}]})).unwrap();
+        execute(&path, &json!({"op":"remove","id":"one","rev":result[0]["rev"]})).unwrap();
+        let (store, _) = read_store(&path, false).unwrap();
+        assert!(store.values.contains_key("null"));
+        assert!(!store.documents.contains_key("one"));
+        assert_eq!(store.documents["two"]["_rev"], result[1]["rev"]);
+        assert_eq!(store.sequence, 4);
+        let mut saved = fs::read(&path).unwrap();
+        fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"\nWT1 incomplete").unwrap();
+        execute(&path, &json!({"op":"kvRemove","id":"null"})).unwrap();
+        let compact: Store = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(compact.sequence, 5);
+        assert!(!compact.values.contains_key("null"));
+        saved[base.len() + 6] ^= 1;
+        fs::write(&path, &saved).unwrap();
+        assert!(execute(&path, &set).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_incremental_writes() {
+        let root = std::env::temp_dir().join(format!("wtools-db-write-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = root.join("bench.json");
+        execute(&path, &json!({"op":"kvSet","id":"large","value":"a".repeat(900_000)})).unwrap();
+        let before = fs::metadata(&path).unwrap().len();
+        let start = std::time::Instant::now();
+        for i in 0..100 { execute(&path, &json!({"op":"kvSet","id":"counter","value":i})).unwrap(); }
+        let written = fs::metadata(&path).unwrap().len() - before;
+        println!("100 database writes base={before}B appended={written}B time={:?}", start.elapsed());
+        assert!(written < before);
+        take_cached(&path);
+        assert_eq!(read_store(&path, false).unwrap().0.values["counter"], 99);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -13,6 +13,7 @@ export interface ClipboardTag {
 }
 
 interface SearchRow {
+  selectionKey?: string;
   kind: string;
   title: string;
   detail: string;

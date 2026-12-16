@@ -113,7 +113,7 @@ pub struct Record {
     pub(crate) payload: Stored,
     pub favorite: bool,
     // Snapshots share the thumbnail with the original record.
-    thumbnail: Arc<OnceLock<String>>,
+    thumbnail: Arc<Mutex<Option<String>>>,
     text_len: Arc<OnceLock<usize>>,
     ascii_case_only: Arc<OnceLock<bool>>,
 }
@@ -153,13 +153,17 @@ impl Record {
         Some(*self.text_len.get_or_init(|| text.chars().count()))
     }
 
-    pub(crate) fn thumbnail(&self) -> Option<&str> {
-        if self.thumbnail.get().is_none() {
-            let Payload::Image(image) = self.payload.load().ok()? else { return None };
-            let url = commands::thumbnail(&image, THUMBNAIL_SIDE)?;
-            let _ = self.thumbnail.set(url);
-        }
-        self.thumbnail.get().map(String::as_str)
+    pub(crate) fn thumbnail(&self) -> Option<String> {
+        // Serialize the expensive decode only for concurrent previews of the same record.
+        let mut slot = self.thumbnail.lock().unwrap();
+        if let Some(url) = slot.as_ref() { return Some(url.clone()); }
+        let Payload::Image(image) = self.payload.load().ok()? else { return None };
+        let url = commands::thumbnail(&image, THUMBNAIL_SIDE)?;
+        drop(image);
+        *slot = Some(url.clone());
+        drop(slot);
+        trim_thumbnails(&self.thumbnail);
+        Some(url)
     }
 
     pub fn created_at_ms(&self) -> u64 {
@@ -396,12 +400,27 @@ fn write_record(dir: &Path, id: &str, payload: &Payload) -> Result<(), String> {
         .map_err(|error| format!("无法保存剪贴板记录：{error}"))
 }
 
+type Thumbnail = Mutex<Option<String>>;
+
+fn trim_thumbnails(current: &Arc<Thumbnail>) {
+    // Weak references let deletion and sleep release the encoded image immediately.
+    static CACHE: Mutex<Vec<std::sync::Weak<Thumbnail>>> = Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap();
+    let key = Arc::downgrade(current);
+    cache.retain(|slot| slot.strong_count() > 0 && !slot.ptr_eq(&key));
+    cache.push(key);
+    let mut remaining = 4 * 1024 * 1024;
+    for slot in cache.iter().rev().filter_map(std::sync::Weak::upgrade) {
+        let mut data = slot.lock().unwrap();
+        let size = data.as_ref().map_or(0, String::len);
+        if size > remaining { *data = None; } else { remaining -= size; }
+    }
+}
+
 impl Store {
     pub(crate) fn release_thumbnails(&self) {
         for record in self.records.lock().unwrap().iter_mut() {
-            if record.thumbnail.get().is_some() {
-                record.thumbnail = Arc::default();
-            }
+            record.thumbnail = Arc::default();
         }
     }
 
@@ -450,20 +469,45 @@ impl Store {
             ..Self::default()
         };
         let mut remaining = BYTES;
-        for id in ids {
-            let Some(mut record) = read_record(dir, id) else {
-                history.load_error = Some("部分剪贴板记录无法读取，已暂停写入和清理，请修复后重启 WTools".into());
-                continue;
-            };
-            let size = record.payload.storage_bytes();
-            if size > remaining {
-                return Self::protected("剪贴板历史超过容量上限".into());
+        // Reuse one helper for small DPAPI reads. Join each pair in index order
+        // and never run a large image decryption alongside another record.
+        std::thread::scope(|scope| {
+            let (jobs, input) = mpsc::sync_channel::<String>(0);
+            let (output, results) = mpsc::sync_channel(1);
+            if ids.len() >= 8 {
+                scope.spawn(move || {
+                    for id in input {
+                        if output.send(read_record(dir, id)).is_err() { break; }
+                    }
+                });
             }
-            remaining -= size;
-            record.favorite = favorites.contains(&record.id);
-            history.records.get_mut().unwrap().push(record);
-        }
-        history
+            let mut ids = ids.into_iter().peekable();
+            let mut waiting = false;
+            while waiting || ids.peek().is_some() {
+                let item = if std::mem::take(&mut waiting) {
+                    results.recv().unwrap_or_default()
+                } else {
+                    let id = ids.next().unwrap();
+                    let small = |id: &str| valid_id(id) && fs::metadata(record_path(dir, id)).is_ok_and(|m| m.len() < 512 * 1024);
+                    if ids.len() >= 7 && small(&id) && ids.peek().is_some_and(|id| small(id)) {
+                        waiting = jobs.send(ids.next().unwrap()).is_ok();
+                    }
+                    read_record(dir, id)
+                };
+                let Some(mut record) = item else {
+                    history.load_error = Some("部分剪贴板记录无法读取，已暂停写入和清理，请修复后重启 WTools".into());
+                    continue;
+                };
+                let size = record.payload.storage_bytes();
+                if size > remaining {
+                    return Self::protected("剪贴板历史超过容量上限".into());
+                }
+                remaining -= size;
+                record.favorite = favorites.contains(&record.id);
+                history.records.get_mut().unwrap().push(record);
+            }
+            history
+        })
     }
 
     pub fn snapshot(&self, filter: Filter) -> Vec<Record> {
@@ -807,12 +851,12 @@ mod tests {
         assert!(history.ready().is_none());
         let store = Store::default();
         let record = Record::new("1-0".into(), Payload::Text("test".into()), false);
-        record.thumbnail.set("cached".into()).unwrap();
+        *record.thumbnail.lock().unwrap() = Some("cached".into());
         store.records.lock().unwrap().push(record.clone());
         assert!(history.0.set(store).is_ok());
         history.release_thumbnails();
-        assert!(history.records.lock().unwrap()[0].thumbnail.get().is_none());
-        assert_eq!(record.thumbnail.get().unwrap(), "cached");
+        assert!(history.records.lock().unwrap()[0].thumbnail.lock().unwrap().is_none());
+        assert_eq!(record.thumbnail.lock().unwrap().as_deref(), Some("cached"));
     }
 
     #[test]
@@ -952,7 +996,7 @@ pub fn start(window: &tauri::WebviewWindow) {
     let mut observed = unsafe { GetClipboardSequenceNumber() };
     let updates = window.hwnd().ok().and_then(|hwnd| subscribe(hwnd.0));
     let idle = if updates.is_some() { Duration::from_secs(30) } else { Duration::from_millis(500) };
-    std::thread::spawn(move || {
+    crate::app::supervise("剪贴板监听", move || {
         let history = app.state::<History>();
         let history: &Store = &history;
         let mut next_cleanup = Instant::now();

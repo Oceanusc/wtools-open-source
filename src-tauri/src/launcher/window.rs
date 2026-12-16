@@ -46,17 +46,17 @@ pub(crate) fn show_from_shortcut(app: &AppHandle) {
     show_launcher(app, true);
 }
 
-fn set_memory_target(window: &tauri::WebviewWindow, low: bool) {
+pub(crate) fn set_memory_target(window: &tauri::WebviewWindow, low: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     };
     use windows::core::Interface;
 
-    let main = window.clone();
+    let handle = window.clone();
     let _ = window.with_webview(move |view| {
         // A queued sleep may run after a hotkey has already shown the window.
-        if low && main.is_visible().unwrap_or(true) { return; }
+        if low && handle.is_visible().unwrap_or(true) && !handle.is_minimized().unwrap_or(false) { return; }
         // Access the COM objects only on WebView2's UI thread. Older runtimes
         // still get the ordinary cache cleanup without this optional interface.
         unsafe {
@@ -170,7 +170,9 @@ pub(crate) fn launcher_sleep(window: tauri::WebviewWindow, state: tauri::State<'
     if !session.prefs.general.main_window_sleep { return Ok(false); }
     session.search.release_memory();
     session.window.low_memory = true;
+    let shortcuts = session.catalog.take_shortcuts();
     drop(session);
+    drop(shortcuts);
     set_memory_target(&window, true);
     platform::icons::release_cache();
     crate::plugins::database::release_cache();

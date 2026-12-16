@@ -1,10 +1,11 @@
+import { saveError } from "./saveError.js";
 export function createSettingsCollectionQueue({ read, write, apply, report, setBusy }) {
   let items;
   let work = Promise.resolve();
   let pending = 0;
   let queuedRead;
 
-  function enqueue(operation) {
+  function enqueue(operation, saving = false) {
     pending++;
     setBusy(true);
     const result = work.then(async () => {
@@ -13,7 +14,7 @@ export function createSettingsCollectionQueue({ read, write, apply, report, setB
         apply(items);
         return true;
       } catch (error) {
-        report(error, true);
+        report(saving ? saveError(error) : error, true);
         return false;
       } finally {
         pending--;
@@ -43,7 +44,7 @@ export function createSettingsCollectionQueue({ read, write, apply, report, setB
         const next = await write(update(items));
         if (message) report(message);
         return next;
-      });
+      }, true);
     },
   };
 }

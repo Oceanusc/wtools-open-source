@@ -115,8 +115,15 @@ pub(crate) fn run_bound_command(app: AppHandle, key: String) {
                 .shortcut_row(&key)
         } else {
             let state = app.state::<Mutex<Session>>();
-            let session = state.lock().unwrap();
-            catalog::row_by_key(session.catalog.entries(), &key)
+            let entries = {
+                let session = state.lock().unwrap();
+                (!session.catalog.is_loading()).then(|| session.catalog.snapshot())
+            };
+            match entries {
+                Some(entries) => catalog::row_by_key(&entries, &key),
+                None => tauri::async_runtime::spawn_blocking(move ||
+                    catalog::row_by_key(&catalog::load().0, &key)).await.ok().flatten(),
+            }
         };
         let result = match row {
             Some(row) => execute_row(row, app.clone()).await,

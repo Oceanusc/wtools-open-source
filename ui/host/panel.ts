@@ -28,5 +28,6 @@ export const panelHost = {
   reorder: (revision: number, keys: string[]): Promise<void> => invoke("super_panel_reorder", { revision, keys }),
   config: (): Promise<PanelConfig> => invoke("super_panel_config"),
   save: (config: PanelConfig): Promise<void> => invoke("super_panel_save", { config }),
+  onHidden: (handler: () => void): Promise<() => void> => listen("super-panel-hidden", handler),
   onOpen: (handler: () => void): Promise<() => void> => listen("super-panel-open", handler),
 };

@@ -49,6 +49,7 @@ fn main() {
         "settings_scheduled_tasks",
         "settings_permissions_config",
         "settings_data_summary",
+        "settings_restore_backup",
         "settings_clear_plugin_cache",
         "settings_debug_logs",
         "settings_http_service",

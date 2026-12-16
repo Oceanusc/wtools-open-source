@@ -26,7 +26,14 @@ fn main() {
     if session.prefs.general.disable_gpu {
         unsafe { std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu") };
     }
+    let show_once = std::sync::atomic::AtomicBool::new(!start_hidden);
     tauri::Builder::default()
+        .on_page_load(move |webview, page| {
+            if webview.label() == "main" && matches!(page.event(), tauri::webview::PageLoadEvent::Finished)
+                && show_once.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                show(webview.app_handle());
+            }
+        })
         .manage(sync::SyncManager::load())
         .manage(settings::tasks::Scheduler::default())
         .manage(desktop::panel::Panel::load())
@@ -47,6 +54,12 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+                let moved = window.clone();
+                let _ = window.run_on_main_thread(move || input::wake::fit_work_area(&moved));
+            }
+        })
         .setup(move |app| {
             let main = app.get_webview_window("main").ok_or("找不到主窗口")?;
             if let Err(error) = input::shortcuts::install_capture_window(&main) {
@@ -78,11 +91,7 @@ fn main() {
             settings::tasks::start(app.handle().clone());
             let http_cfg = app.state::<Mutex<Session>>().lock().unwrap().prefs.modules.http_service.clone();
             settings::http_service::init_http_service(app.handle(), &http_cfg);
-            if start_hidden {
-                refresh_catalog(app.handle(), CatalogRefresh::Periodic);
-            } else {
-                show(app.handle());
-            }
+            refresh_catalog(app.handle(), CatalogRefresh::Periodic);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -135,6 +144,7 @@ fn main() {
             settings::tasks::commands::settings_scheduled_tasks,
             settings::integrations::settings_permissions_config,
             settings::data::settings_data_summary,
+            settings::data::settings_restore_backup,
             settings::data::settings_clear_plugin_cache,
             settings::debug::settings_debug_logs,
             settings::http_service::settings_http_service,

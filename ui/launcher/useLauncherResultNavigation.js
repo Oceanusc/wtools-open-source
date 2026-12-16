@@ -69,7 +69,25 @@ export function useLauncherResultNavigation({ results, search, appearance, resul
     scrollTop.value = panel.scrollTop;
   }
 
-  function applySearchSelection(keepSelection) {
+  function currentSelection() {
+    const item = isGrid.value ? activeGridEntry.value : listCommands.value[selected.value];
+    return item?.selectionKey ? { key: item.selectionKey, kind: item.kind, section: navigationGrid.value[selectedRow.value]?.type } : null;
+  }
+
+  function applySearchSelection(keepSelection, previous) {
+    const matches = (item) => item.selectionKey === previous.key && item.kind === previous.kind;
+    if (previous && isGrid.value) {
+      const grid = navigationGrid.value;
+      let row = grid.findIndex((row) => row.type === previous.section && row.items.some(matches));
+      if (row < 0) row = grid.findIndex((row) => row.items.some(matches));
+      if (row >= 0) {
+        selectedRow.value = row;
+        selectedCol.value = grid[row].items.findIndex(matches);
+        nextTick(() => document.getElementById(activeGridItem.value?.id)?.scrollIntoView({ block: "nearest" }));
+      } else resetSelection();
+    } else if (previous) {
+      return select(listCommands.value.findIndex(matches), true);
+    }
     if (!keepSelection) {
       resetSelection();
       if (resultsArea.value) resultsArea.value.scrollTop = 0;
@@ -103,6 +121,6 @@ export function useLauncherResultNavigation({ results, search, appearance, resul
 
   return {
     selected, scrollTop, expanded, navigationGrid, selectedRow, selectedCol, activeGridEntry, activeIndex, activeOption,
-    clearListSelection, collapseSearchSections, applySearchSelection, navigateResults, onMainPushResult,
+    clearListSelection, currentSelection, collapseSearchSections, applySearchSelection, navigateResults, onMainPushResult,
   };
 }

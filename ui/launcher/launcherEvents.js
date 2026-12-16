@@ -69,5 +69,5 @@ export function subscribeLauncherEvents({
   subscribe("catalog-loaded", () => refresh(true).then(() => {
     if (model.value.note) report(model.value.note, true);
   }));
-  subscribe("plugins-changed", () => refresh());
+  subscribe("plugins-changed", () => refresh(true));
 }

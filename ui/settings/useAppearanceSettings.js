@@ -1,3 +1,4 @@
+import { saveError } from "./saveError.js";
 import { computed, ref, watch } from "vue";
 import { settingsHost } from "../host/settings";
 import { syncHost } from "../host/sync";
@@ -119,7 +120,7 @@ export function useAppearanceSettings(report) {
       await requestSyncAppearance(change);
     } catch (error) {
       if (savedAppearance) applySyncedAppearance(savedAppearance);
-      report(error, true);
+      report(saveError(error), true);
     } finally {
       appearanceSaving.value = false;
     }

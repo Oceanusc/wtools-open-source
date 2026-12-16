@@ -140,7 +140,7 @@ const props = defineProps({
   pluginTitle: String, pluginCmd: String, avatarUrl: String, showInput: { type: Boolean, default: true },
 });
 const modelValue = defineModel({ type: String, default: "" });
-const emit = defineEmits(["clear", "execute", "settings", "menu"]);
+const emit = defineEmits(["composing", "clear", "execute", "settings", "menu"]);
 const inputRef = ref(null);
 const measureRef = ref(null);
 const isComposing = ref(false);
@@ -154,10 +154,10 @@ const truncatedPastedText = pastedText;
 function onInput(event) {
   const value = event.target.value;
   measureRef.value.textContent = value || currentPlaceholder.value;
-  if (!isComposing.value) modelValue.value = value;
+  if (!isComposing.value && !event.isComposing) modelValue.value = value;
 }
 
-function onCompositionStart() { isComposing.value = true; }
+function onCompositionStart() { isComposing.value = true; emit("composing"); }
 function onCompositionEnd(event) {
   isComposing.value = false;
   onInput(event);

@@ -253,6 +253,7 @@ pub(super) fn dispatch(app: AppHandle, label: String, access: bool, request: Req
         responder.respond(reply(StatusCode::OK, br#"{"cancelled":true}"#.to_vec()));
         return;
     }
+    let page = request.headers().get("x-wtools-page").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
     let request = match prepare(request) {
         Ok(request) => request,
         Err(error) => { responder.respond(error.response()); return; }
@@ -263,7 +264,9 @@ pub(super) fn dispatch(app: AppHandle, label: String, access: bool, request: Req
         let state = app.state::<Requests>();
         let mut state = state.0.lock().unwrap();
         state.cancelled.retain(|_, time| time.elapsed() < Duration::from_secs(120));
-        if !super::runtime::is_running(&app, &key.0) || !super::permissions::allows(&app, &key.0, "network") {
+        if !super::runtime::is_running(&app, &key.0)
+            || !super::runtime::events::page_current(&key.0, &page)
+            || !super::permissions::allows(&app, &key.0, "network") {
             drop(state);
             responder.respond(aborted());
             return;

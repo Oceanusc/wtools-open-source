@@ -75,7 +75,12 @@ pub fn windows() -> Option<PathBuf> {
     folder(&FOLDERID_Windows)
 }
 
+#[cfg(test)]
+pub(crate) static TEST_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn config_dir() -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG.get() { return Ok(dir.clone()); }
     folder(&FOLDERID_LocalAppData)
         .map(|dir| dir.join("WTools"))
         .ok_or_else(|| std::io::Error::other("找不到本地应用数据目录"))
