@@ -9,17 +9,24 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Get-LauncherSample([int]$RootId) {
-    $webviews = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -Property ProcessId,ParentProcessId
+    $samples = Get-CimInstance Win32_Process -Filter "ProcessId=$RootId OR Name='msedgewebview2.exe'" -Property ProcessId,ParentProcessId,WriteTransferCount,CreationDate
     $ids = [Collections.Generic.HashSet[int]]::new()
     $null = $ids.Add($RootId)
     do {
         $previous = $ids.Count
-        foreach ($process in $webviews) {
+        foreach ($process in $samples) {
             if ($ids.Contains($process.ParentProcessId)) { $null = $ids.Add($process.ProcessId) }
         }
     } while ($previous -ne $ids.Count)
     $processes = Get-Process -Id @($ids) -ErrorAction SilentlyContinue
     $hostProcess = Get-Process -Id $RootId
+    $writes = @{}
+    foreach ($sample in $samples) {
+        if ($ids.Contains($sample.ProcessId) -and $null -ne $sample.WriteTransferCount) {
+            $key = "$($sample.ProcessId)-$($sample.CreationDate.Ticks)"
+            $writes[$key] = [double]$sample.WriteTransferCount
+        }
+    }
     $webViewCpu = @{}
     foreach ($process in $processes) {
         if ($process.Id -ne $RootId -and $null -ne $process.CPU) {
@@ -30,6 +37,10 @@ function Get-LauncherSample([int]$RootId) {
         Time = [Diagnostics.Stopwatch]::GetTimestamp()
         CpuSeconds = $hostProcess.CPU
         WebViewCpu = $webViewCpu
+        Writes = $writes
+        HostHandles = $hostProcess.HandleCount
+        TotalHandles = ($processes | Measure-Object HandleCount -Sum).Sum
+        TotalWorkingSetMiB = [math]::Round(($processes | Measure-Object WorkingSet64 -Sum).Sum / 1MB, 1)
         HostPrivateMiB = [math]::Round($hostProcess.PrivateMemorySize64 / 1MB, 1)
         WebViewProcesses = @($processes).Count - 1
         TotalPrivateMiB = [math]::Round(($processes | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB, 1)
@@ -71,8 +82,17 @@ for ($i = 0; $i -lt $Count; $i++) {
     foreach ($id in $end.WebViewCpu.Keys) {
         $webViewSeconds += [math]::Max(0.0, $end.WebViewCpu[$id] - $start.WebViewCpu[$id])
     }
+    $writeBytes = 0.0
+    foreach ($key in $end.Writes.Keys) {
+        $writeBytes += [math]::Max(0.0, $end.Writes[$key] - $start.Writes[$key])
+    }
     [pscustomobject]@{
         ProcessId = $app.Id
+        HostHandles = $end.HostHandles
+        TotalHandles = $end.TotalHandles
+        HandleDelta = $end.TotalHandles - $start.TotalHandles
+        TotalWorkingSetMiB = $end.TotalWorkingSetMiB
+        WriteTransferKiBPerSecond = [math]::Round($writeBytes / 1KB / $seconds, 2)
         SampleTime = Get-Date -Format o
         TotalPrivateDeltaMiB = [math]::Round($end.TotalPrivateMiB - $start.TotalPrivateMiB, 1)
         WebViewCpuPercentOfOneCore = [math]::Round(100 * $webViewSeconds / $seconds, 2)

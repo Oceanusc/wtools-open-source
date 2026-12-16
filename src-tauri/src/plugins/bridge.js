@@ -195,7 +195,7 @@
     get: (id) => databaseCall({ op: "get", id }),
     put: (doc) => databaseCall({ op: "put", doc }),
     remove: (doc, rev) => databaseCall({ op: "remove", id: typeof doc === "string" ? doc : doc?._id, rev: typeof doc === "string" ? rev : doc?._rev }),
-    allDocs: (filter) => databaseCall({ op: "allDocs", filter }),
+    allDocs: (filter, options) => databaseCall({ op: "allDocs", filter, options }),
     bulkDocs: (docs) => databaseCall({ op: "bulkDocs", docs }),
     sync: async (resolution) => {
       await ensureDatabaseAsync();
@@ -235,7 +235,7 @@
     get: (id) => databaseAsync({ op: "get", id }),
     put: (doc) => databaseAsync({ op: "put", doc }),
     remove: (doc, rev) => databaseAsync({ op: "remove", id: typeof doc === "string" ? doc : doc?._id, rev: typeof doc === "string" ? rev : doc?._rev }),
-    allDocs: (filter) => databaseAsync({ op: "allDocs", filter }),
+    allDocs: (filter, options) => databaseAsync({ op: "allDocs", filter, options }),
     bulkDocs: (docs) => databaseAsync({ op: "bulkDocs", docs }),
     postAttachment: async (id, data, type = "application/octet-stream") => attachment("post", id, {
       data: await encodeAttachment(data), contentType: type,

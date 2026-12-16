@@ -32,7 +32,7 @@ pub enum Position {
 fn default_true() -> bool { true }
 fn default_floating_ball_text() -> String { "W".into() }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     position: Position,

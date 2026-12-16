@@ -14,6 +14,8 @@ use tauri_plugin_dialog::DialogExt;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Outcome {
+    #[serde(skip)]
+    pub(crate) cancelled: bool,
     pub(crate) hide: bool,
     history: bool,
     pub(crate) open_clipboard_history: bool,
@@ -146,6 +148,7 @@ pub(crate) async fn execute_row(row: ResultRow, app: AppHandle) -> Result<Outcom
         return Err("这条指令已停用".into());
     }
     let mut response = Outcome {
+        cancelled: false,
         hide: false,
         history: false,
         open_clipboard_history: false,
@@ -174,6 +177,7 @@ pub(crate) async fn execute_row(row: ResultRow, app: AppHandle) -> Result<Outcom
                 .await
                 .map_err(|error| error.to_string())?;
                 if !confirmed {
+                    response.cancelled = true;
                     return Ok(response);
                 }
             }

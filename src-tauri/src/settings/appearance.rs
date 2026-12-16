@@ -2,7 +2,7 @@ use crate::{platform, app::session::Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Read, path::Path, sync::Mutex};
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 const MAX_WALLPAPER_BYTES: u64 = 10 * 1024 * 1024;
@@ -28,7 +28,7 @@ fn default_custom_color() -> String {
     "#059669".into()
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     #[serde(default = "default_window_opacity")]
@@ -214,10 +214,16 @@ fn remove_wallpaper_file(name: &str) {
 }
 
 #[tauri::command]
-pub fn launcher_appearance_config(
-    state: State<'_, Mutex<Session>>,
+pub async fn launcher_appearance_config(
+    app: AppHandle,
     config: Option<ConfigUpdate>,
 ) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appearance_config(&app.state::<Mutex<Session>>(), config)
+    }).await.map_err(|error| error.to_string())?
+}
+
+fn appearance_config(state: &Mutex<Session>, config: Option<ConfigUpdate>) -> Result<Snapshot, String> {
     let mut session = state.lock().unwrap();
     let Some(update) = config else {
         let current = session.prefs.appearance.clone();
@@ -283,26 +289,24 @@ pub fn launcher_appearance_config(
 
 async fn pick_image_into(
     window: WebviewWindow,
-    state: State<'_, Mutex<Session>>,
-    prefix: &str,
+    prefix: &'static str,
     is_avatar: bool,
 ) -> Result<Option<Snapshot>, String> {
-    let selected = tauri::async_runtime::spawn_blocking(move || {
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
         let file = window
             .dialog()
             .file()
             .set_parent(&window)
             .add_filter("图片文件", &ALLOWED_EXTENSIONS)
             .blocking_pick_file();
-        file.map(|item| item.into_path().map_err(|error| error.to_string()))
-            .transpose()
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+        let Some(file) = file else { return Ok(None); };
+        let path = file.into_path().map_err(|error| error.to_string())?;
+        save_image(&app.state::<Mutex<Session>>(), &path, prefix, is_avatar).map(Some)
+    }).await.map_err(|error| error.to_string())?
+}
 
-    let Some(source_path) = selected else {
-        return Ok(None);
-    };
+fn save_image(state: &Mutex<Session>, source_path: &Path, prefix: &str, is_avatar: bool) -> Result<Snapshot, String> {
     let ext = source_path
         .extension()
         .and_then(|value| value.to_str())
@@ -310,57 +314,93 @@ async fn pick_image_into(
         .filter(|value| ALLOWED_EXTENSIONS.contains(&value.as_str()))
         .ok_or("请选择 PNG、JPG、WebP、GIF 或 BMP 格式的图片")?;
 
-    let bytes = read_image(&source_path)?;
+    let bytes = read_image(source_path)?;
     let dir = platform::config_dir().map_err(|error| error.to_string())?;
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let target_name = format!("{prefix}.{ext}");
-    platform::atomic_write(&dir.join(&target_name), &bytes)
-        .map_err(|error| format!("无法保存图片：{error}"))?;
-
-    let mut session = state.lock().unwrap();
-    let old_name = if is_avatar {
-        session.prefs.appearance.avatar_file.clone()
-    } else {
-        session.prefs.appearance.wallpaper_file.clone()
-    };
-    let mut next = session.prefs.appearance.clone();
-    if is_avatar {
-        next.avatar_file = Some(target_name.clone());
-    } else {
-        next.wallpaper_file = Some(target_name.clone());
-    }
-    next.normalize();
-    session
-        .prefs
-        .update(|prefs| prefs.appearance = next.clone())
-        .map_err(|error| format!("无法保存外观设置：{error}"))?;
-    drop(session);
-
-    if let Some(old) = old_name.filter(|name| name != &target_name) {
-        remove_wallpaper_file(&old);
-    }
-    let mut snapshot = Snapshot::from_config(&next);
+    let mut snapshot = commit_image(&dir, prefix, &ext, &bytes, |target_name| {
+        let mut session = state.lock().unwrap();
+        let old_name = if is_avatar {
+            session.prefs.appearance.avatar_file.clone()
+        } else {
+            session.prefs.appearance.wallpaper_file.clone()
+        };
+        let mut next = session.prefs.appearance.clone();
+        if is_avatar {
+            next.avatar_file = Some(target_name.to_owned());
+        } else {
+            next.wallpaper_file = Some(target_name.to_owned());
+        }
+        next.normalize();
+        session.prefs.update(|prefs| prefs.appearance = next.clone())
+            .map_err(|error| format!("无法保存外观设置：{error}"))?;
+        Ok((Snapshot::from_config(&next), old_name))
+    })?;
     let url = Some(Some(image_url(&ext, &bytes)));
     if is_avatar {
         snapshot.avatar_data_url = url;
     } else {
         snapshot.wallpaper_data_url = url;
     }
-    Ok(Some(snapshot))
+    Ok(snapshot)
 }
 
 #[tauri::command]
 pub async fn pick_search_wallpaper(
     window: WebviewWindow,
-    state: State<'_, Mutex<Session>>,
 ) -> Result<Option<Snapshot>, String> {
-    pick_image_into(window, state, "wallpaper", false).await
+    pick_image_into(window, "wallpaper", false).await
 }
 
 #[tauri::command]
 pub async fn pick_search_avatar(
     window: WebviewWindow,
-    state: State<'_, Mutex<Session>>,
 ) -> Result<Option<Snapshot>, String> {
-    pick_image_into(window, state, "avatar", true).await
+    pick_image_into(window, "avatar", true).await
+}
+
+fn commit_image(
+    dir: &Path, prefix: &str, ext: &str, bytes: &[u8],
+    save: impl FnOnce(&str) -> Result<(Snapshot, Option<String>), String>,
+) -> Result<Snapshot, String> {
+    // Never overwrite the image referenced by the last committed state.json.
+    let mut guid: windows_sys::core::GUID = unsafe { std::mem::zeroed() };
+    if unsafe { windows_sys::Win32::System::Com::CoCreateGuid(&mut guid) } < 0 {
+        return Err("无法生成图片文件名".into());
+    }
+    let target_name = format!("{prefix}-{:08x}{:04x}{:04x}{:016x}.{ext}",
+        guid.data1, guid.data2, guid.data3, u64::from_be_bytes(guid.data4));
+    platform::atomic_write(&dir.join(&target_name), bytes)
+        .map_err(|error| format!("无法保存图片：{error}"))?;
+
+    match save(&target_name) {
+        Ok((snapshot, old)) => {
+            if let Some(old) = old.filter(|name| name != &target_name && valid_wallpaper_filename(name)) {
+                let _ = fs::remove_file(dir.join(old));
+            }
+            Ok(snapshot)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(dir.join(target_name));
+            Err(error)
+        }
+    }
+}
+
+#[test]
+fn failed_same_extension_replacement_keeps_old_image() {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("wtools-image-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let old = dir.join("wallpaper.png");
+    fs::write(&old, b"old").unwrap();
+    let result = commit_image(&dir, "wallpaper", "png", b"new", |name| {
+        assert_ne!(name, "wallpaper.png");
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"new");
+        Err("write failed".into())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&old).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_file(old).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

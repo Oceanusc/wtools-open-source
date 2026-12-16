@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { localSearchHost, type FileAction, type FileCategory, type FileMatch, type FileOrder, type FilePage, type FilePreview } from "../host/localSearch";
 import searchIcon from "../assets/local-search.png";
 import MenuActionIcon from "./MenuActionIcon.vue";
 import IndexProgress from "./IndexProgress.vue";
+import { addPage, createEngineWait, withPageTimeout, type CachedPage } from "../local-search/resultPages";
 import { createPreviewQueue } from "../local-search/previewQueue";
 
 const categories: [FileCategory, string][] = [
@@ -27,8 +28,11 @@ const drive = ref("");
 const drives = ref<string[]>([]);
 const category = ref<FileCategory>("all");
 const order = ref<FileOrder>("modifiedNewest");
-const rows = shallowReactive<FileMatch[]>([]);
-const rowPaths = new Set<string>();
+const rows = shallowRef<FileMatch[]>([]);
+const rowOffset = ref(0);
+let pages: CachedPage[] = [];
+const hasPrevious = ref(false);
+let retryDirection = 1;
 const total = ref(0);
 const canIndexDrive = ref(false);
 const suggestNtfs = ref(false);
@@ -52,19 +56,23 @@ const preview = ref<FilePreview | { kind: "error"; message: string } | null>(nul
 const previewBusy = ref(false);
 const menu = ref<{ x: number; y: number } | null>(null);
 const firstVisible = computed(() => Math.floor(scrollTop.value / rowHeight));
-const renderStart = computed(() => Math.min(rows.length, Math.max(0, firstVisible.value - overscan)));
+const renderStart = computed(() => Math.min(rows.value.length, Math.max(0, firstVisible.value - overscan)));
 const renderEnd = computed(() => Math.min(
-  rows.length, Math.ceil((scrollTop.value + viewportHeight.value) / rowHeight) + overscan,
+  rows.value.length, Math.ceil((scrollTop.value + viewportHeight.value) / rowHeight) + overscan,
 ));
-const visibleRows = computed(() => rows.slice(renderStart.value, renderEnd.value));
-const shouldLoadMore = computed(() => hasMore.value && !busy.value && !loadingMore.value
-  && !updatingIndex.value && !loadError.value && rows.length - renderEnd.value <= preload);
+const visibleRows = computed(() => rows.value.slice(renderStart.value, renderEnd.value));
+const pageDirection = computed(() => {
+  if (busy.value || loadingMore.value || updatingIndex.value || loadError.value) return 0;
+  if (hasPrevious.value && renderStart.value <= preload) return -1;
+  if (hasMore.value && rows.value.length - renderEnd.value <= preload) return 1;
+  return 0;
+});
 const number = new Intl.NumberFormat("zh-CN");
 const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" });
 let request = 0;
 let queryTimeouts = 0;
-let nextPage = 0;
+let engineTimedOut = createEngineWait();
 const previews = createPreviewQueue(localSearchHost.preview);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let requestTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,41 +87,56 @@ function queryPage(page: number, indexOnly = false) {
   });
 }
 
-function appendResults(next: FilePage) {
-  // Everything can return overlapping offsets when the live index changes.
-  for (const row of next.rows) {
-    if (rowPaths.has(row.path)) continue;
-    rowPaths.add(row.path);
-    rows.push(row);
-  }
+function cachePage(index: number, next: FilePage) {
+  const result = addPage(pages, index, next);
+  pages = result.pages;
+  rows.value = result.rows;
+  rowOffset.value = result.offset;
   total.value = next.total;
-  nextPage++;
-  hasMore.value = nextPage * next.pageSize < next.total;
+  hasPrevious.value = pages[0].index > 0;
+  hasMore.value = (pages[pages.length - 1].index + 1) * next.pageSize < next.total;
 }
 
-async function loadMore() {
-  if (!hasMore.value || busy.value || loadingMore.value || updatingIndex.value) return;
+async function loadMore(direction: number) {
+  if (!pages.length || busy.value || loadingMore.value || updatingIndex.value) return;
+  if (direction < 0 ? !hasPrevious.value : !hasMore.value) return;
   const token = request;
+  const page = direction < 0 ? pages[0].index - 1 : pages[pages.length - 1].index + 1;
   loadingMore.value = true;
   loadError.value = "";
   try {
-    const next = await queryPage(nextPage);
+    const next = await withPageTimeout(queryPage(page), 15_000);
     if (token !== request) return;
-    if (next.status !== "ready") {
+    if (next.status !== "ready" || page * next.pageSize >= next.total) {
       search();
       return;
     }
-    appendResults(next);
-    selected.value ??= rows[0] ?? null;
+    // The user may have reversed direction during the request. Never evict
+    // their current viewport to install an obsolete prefetch.
+    if (direction < 0 ? renderStart.value > preload : rows.value.length - renderEnd.value > preload) return;
+    const oldIndex = firstVisible.value;
+    const anchor = rows.value[oldIndex]?.path;
+    cachePage(page, next);
+    const newIndex = rows.value.findIndex(row => row.path === anchor);
+    if (newIndex >= 0 && newIndex !== oldIndex) {
+      scrollTop.value = Math.max(0, scrollTop.value + (newIndex - oldIndex) * rowHeight);
+      await nextTick();
+      if (token !== request) return;
+      if (list.value) list.value.scrollTop = scrollTop.value;
+    }
+    selected.value ??= rows.value[0] ?? null;
   } catch (error) {
-    if (token === request) loadError.value = String(error);
+    if (token === request) {
+      retryDirection = direction;
+      loadError.value = String(error);
+    }
   } finally {
     if (token === request) loadingMore.value = false;
   }
 }
 
-watch(shouldLoadMore, (ready) => {
-  if (ready) loadMore();
+watch(pageDirection, (direction) => {
+  if (direction) void loadMore(direction);
 });
 
 function clearSearchTimers() {
@@ -134,15 +157,17 @@ function resetResults() {
   busy.value = true;
   loadingMore.value = false;
   loadError.value = "";
-  rows.length = 0;
-  rowPaths.clear();
+  rows.value = [];
+  pages = [];
+  rowOffset.value = 0;
   total.value = 0;
   canIndexDrive.value = false;
   suggestNtfs.value = false;
   if (indexPhase.value === "drive" || indexPhase.value === "queryTimeout") indexPhase.value = null;
   queryTimeouts = 0;
   hasMore.value = false;
-  nextPage = 0;
+  hasPrevious.value = false;
+  engineTimedOut = createEngineWait();
   selected.value = null;
   list.value?.scrollTo(0, 0);
   scrollTop.value = 0;
@@ -173,6 +198,10 @@ async function fetchFirstPage(token: number, previous: string | undefined, index
     const next = await queryPage(0, phase === "starting" || phase === "indexing" || phase === "unresponsive");
     if (token !== request) return;
     clearTimeout(requestTimer);
+    if (engineTimedOut(next.status, performance.now())) {
+      stopWaiting("Everything 已连续 90 秒无响应。请检查引擎状态后重新搜索。");
+      return;
+    }
     if (next.status !== "ready") {
       if (driveDeadline !== undefined && performance.now() >= driveDeadline) {
         stopWaiting(`等待 ${drive.value}: 盘的查询结果超时，请稍后重新搜索。`);
@@ -201,8 +230,8 @@ async function fetchFirstPage(token: number, previous: string | undefined, index
     suggestNtfs.value = next.suggestNtfs;
     indexPhase.value = null;
     if (waitingForDrive.value === drive.value) waitingForDrive.value = "";
-    appendResults(next);
-    selected.value = rows.find((row) => row.path === previous) || rows[0] || null;
+    cachePage(0, next);
+    selected.value = rows.value.find((row) => row.path === previous) || rows.value[0] || null;
     notice.value = indexNotice || (next.driveEmpty ? `索引中暂无 ${drive.value}: 盘的文件，可在「索引设置」中检查范围。` : "");
   } catch (error) {
     if (token !== request) return;
@@ -257,8 +286,8 @@ function onListScroll() {
 
 async function moveSelection(index: number) {
   const scroller = list.value;
-  index = Math.max(0, Math.min(index, rows.length - 1));
-  const row = rows[index];
+  index = Math.max(0, Math.min(index, rows.value.length - 1));
+  const row = rows.value[index];
   if (!row || !scroller) return;
   selected.value = row;
   const bodyHeight = scroller.clientHeight - (scroller.querySelector("thead")?.offsetHeight || 0);
@@ -400,7 +429,7 @@ onBeforeUnmount(() => {
                 <td colspan="3" :style="{ height: `${renderStart * rowHeight}px` }"></td>
               </tr>
               <tr v-for="(row, index) in visibleRows" :key="row.path" class="result-row"
-                :data-index="renderStart + index" :aria-rowindex="renderStart + index + 2"
+                :data-index="renderStart + index" :aria-rowindex="rowOffset + renderStart + index + 2"
                 :aria-selected="selected?.path === row.path"
                 tabindex="-1" @click="selected = row" @focus="selected = row"
                 @dblclick="fileAction('open', row)" @contextmenu.prevent="openMenu($event, row)"
@@ -457,7 +486,7 @@ onBeforeUnmount(() => {
       <div class="result-summary">
         <span v-if="loadError && rows.length" class="load-error" role="status">{{ loadError }}</span>
         <span v-else-if="loadingMore" role="status">正在加载更多…</span>
-        <button v-if="loadError" class="control" type="button" :disabled="busy || updatingIndex" @click="loadMore">重试</button>
+        <button v-if="loadError" class="control" type="button" :disabled="busy || updatingIndex" @click="loadMore(retryDirection)">重试</button>
         <span v-if="!progress" class="result-count" aria-live="polite">共 {{ number.format(total) }} 条结果</span>
       </div>
     </footer>

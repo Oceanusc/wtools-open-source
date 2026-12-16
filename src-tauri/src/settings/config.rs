@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProviderItem {
     pub id: String,
@@ -27,7 +27,7 @@ impl Default for ProviderItem {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct McpServiceItem {
     pub id: String,
@@ -51,13 +51,15 @@ impl Default for McpServiceItem {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScheduledTaskItem {
     pub id: String,
     pub name: String,
     pub cron: String,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_minute: Option<i64>,
@@ -72,6 +74,7 @@ impl Default for ScheduledTaskItem {
             name: String::new(),
             cron: "0 * * * *".into(),
             command: String::new(),
+            command_id: None,
             enabled: true,
             last_run_minute: None,
             last_result: None,
@@ -83,7 +86,7 @@ fn default_http_port() -> u16 {
     31200
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HttpServiceConfig {
     pub enabled: bool,
@@ -104,7 +107,7 @@ impl Default for HttpServiceConfig {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ExtraModulesConfig {
     pub providers: Vec<ProviderItem>,

@@ -570,7 +570,7 @@ async function postJson(url, data, signal) {
 | --- | --- |
 | 偏好或小型设置 | `dbStorage.getItem(key)` 读出 JSON 值，缺项为 `null`。`setItem(key, value)` 和 `removeItem(key)` 返回 `void`，写入 `undefined` 等同于移除。 |
 | 单条结构化记录 | `db.put(doc)` 保存整条文档，返回 `{ ok: true, id, rev }`，未提供有效 `_id` 时生成 ID。`db.get(id)` 返回含 `_id`、`_rev` 的文档或 `null`。 |
-| 查找和删除文档 | `db.allDocs(filter?)` 返回文档数组，可传 ID 前缀或 ID 数组。`db.remove(doc)` 或 `db.remove(id, rev)` 删除已有文档时必须提供最新 `_rev`，成功返回 `{ ok: true, id }`，不存在时也返回成功。 |
+| 查找和删除文档 | `db.allDocs(filter?, options?)` 返回文档数组，可传 ID 前缀或 ID 数组。0.8.13 起单次最多传入 4096 个 ID，响应上限 16 MiB，超限返回 `ERR_LIMIT_EXCEEDED`。用 `hasCapability("database.pagination")` 检测支持。同步方法和 `db.promises.allDocs` 均支持第二个参数 `{ offset: 0, limit: 100 }`，offset 从 0 开始，limit 为 1–4096。无过滤或按前缀时按 ID 排序，ID 数组按传入顺序保留重复项并跳过缺失项，分页应用于匹配结果。`db.remove(doc)` 或 `db.remove(id, rev)` 删除已有文档时必须提供最新 `_rev`，成功返回 `{ ok: true, id }`，不存在时也返回成功。 |
 
 更新已有文档必须携带最新 `_rev`；创建新文档不传 `_rev`。更新或删除冲突时返回 `{ error: true, name: "conflict", message, id }`，不会覆盖已有数据。调用方必须检查返回值，重新读取后由业务决定合并或提示用户。`put` 不会修改传入对象；成功后用返回的 `rev` 更新本地副本。
 

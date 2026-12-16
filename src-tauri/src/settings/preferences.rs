@@ -8,6 +8,23 @@ use std::{
 
 const STATE_FILE: &str = "state.json";
 const RECENT_LIMIT: usize = 24;
+pub(crate) const PIN_LIMIT: usize = 80;
+
+pub(crate) fn validate_pin(key: &str) -> Result<(), String> {
+    if key.is_empty() || key.contains('\0') { return Err("固定项目标无效".into()); }
+    if key.len() > 2048 { return Err("固定项目标不能超过 2048 字节".into()); }
+    Ok(())
+}
+
+#[test]
+fn pin_limit_counts_bytes_and_noop_does_not_create_state() {
+    assert!(validate_pin(&"a".repeat(2048)).is_ok());
+    assert!(validate_pin(&"中".repeat(683)).is_err());
+    let dir = std::env::temp_dir().join(format!("wtools-noop-{}", std::process::id()));
+    let mut prefs = Preferences::default();
+    prefs.update_in(&dir, |p| p.pins.clear()).unwrap();
+    assert!(!dir.exists());
+}
 
 #[test]
 fn ranking_revision_ignores_unrelated_writes() {
@@ -31,7 +48,7 @@ fn ranking_revision_ignores_unrelated_writes() {
     fs::remove_dir(dir).unwrap();
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub recent: Vec<String>,
@@ -121,6 +138,7 @@ impl Preferences {
         }
         let mut next = self.clone();
         edit(&mut next);
+        if next == *self { return Ok(()); }
         fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
         platform::atomic_write(&dir.join(STATE_FILE), &bytes).map_err(|error| error.to_string())?;
@@ -169,10 +187,10 @@ fn benchmark_repeated_launch() {
     let dir = std::env::temp_dir().join(format!("wtools-recent-{}-{stamp}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let mut prefs = Preferences::default();
-    prefs.recent = (0..RECENT_LIMIT).map(|i| format!("app-{i}")).collect();
+    prefs.update_in(&dir, |p| p.recent = (0..RECENT_LIMIT).map(|i| format!("app-{i}")).collect()).unwrap();
     for skip in [false, true] {
         let start = std::time::Instant::now();
-        let mut writes = 0;
+        let mut updates = 0;
         for _ in 0..100 {
             let key = std::hint::black_box("app-0").to_owned();
             if skip && prefs.recent_is_current(&key) { continue; }
@@ -181,9 +199,9 @@ fn benchmark_repeated_launch() {
                 p.recent.insert(0, key);
                 p.recent.truncate(RECENT_LIMIT);
             }).unwrap();
-            writes += 1;
+            updates += 1;
         }
-        println!("100 repeated launches skip={skip} writes={writes} elapsed={:?}", start.elapsed());
+        println!("100 repeated launches skip={skip} update_calls={updates} elapsed={:?}", start.elapsed());
     }
     fs::remove_file(dir.join(STATE_FILE)).unwrap();
     fs::remove_dir(dir).unwrap();

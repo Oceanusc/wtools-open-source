@@ -43,7 +43,7 @@ fn default_devtools_mode() -> String {
     "detach".into()
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     #[serde(default = "default_terminal_type")]

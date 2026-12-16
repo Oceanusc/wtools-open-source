@@ -254,14 +254,17 @@ fn run(
         }
     }
 
+    // Preflight without blocking plugin writes. apply rechecks the local index,
+    // and the server checks the parent revision on publication.
+    let latest = pull_document(&socket, DOC)?;
+    if latest.as_ref().map(|document| document.revision.as_str()) != parent {
+        return Err("同步期间云端附件发生变化，请重新同步".into());
+    }
+    let outgoing = (next != remote).then(|| manifest(&next, parent));
     attachments::apply(&local, &next, &incoming, || {
-        let latest = pull_document(&socket, DOC)?;
-        if latest.as_ref().map(|document| document.revision.as_str()) != parent {
-            return Err("同步期间云端附件发生变化，请重新同步".into());
-        }
         same_account(app, &account)?;
-        if next != remote {
-            let pushed = push_document(&socket, DOC, manifest(&next, parent), parent)?;
+        if let Some(outgoing) = outgoing {
+            let pushed = push_document(&socket, DOC, outgoing, parent)?;
             let latest = pull_document(&socket, DOC)?;
             if !latest.is_some_and(|document| document.revision == pushed) {
                 return Err("服务器附件版本已变化，请重新同步".into());

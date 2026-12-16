@@ -447,25 +447,30 @@ pub(crate) async fn search(
     history: bool,
     history_filter: Option<history::Filter>,
 ) -> Result<SearchResponse, String> {
-    let cancelled = app.state::<Mutex<Session>>().lock().unwrap().search.begin(page, request_id)?;
-    tauri::async_runtime::spawn_blocking(move || search_snapshot(&app, query, history, history_filter, &cancelled))
+    static TRACE_SEARCH: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(debug_assertions)
+            && std::env::var_os("WTOOLS_TRACE_SEARCH").is_some_and(|value| value == "1")
+    });
+    let started = (*TRACE_SEARCH || crate::settings::debug::enabled()).then(Instant::now);
+
+    let state = app.state::<Mutex<Session>>();
+    let (cancelled, initial_wait) = {
+        let mut session = state.lock().unwrap();
+        let wait = started.map(|since| since.elapsed());
+        (session.search.begin(page, request_id)?, wait)
+    };
+    tauri::async_runtime::spawn_blocking(move || search_snapshot(&app, query, history, history_filter, &cancelled, started, initial_wait, *TRACE_SEARCH))
         .await.map_err(|error| error.to_string())?
 }
 
 fn search_snapshot(
     app: &AppHandle, query: String, history: bool, history_filter: Option<history::Filter>,
-    cancelled: &AtomicBool,
+    cancelled: &AtomicBool, started: Option<Instant>, mut lock_wait: Option<std::time::Duration>, trace: bool,
 ) -> Result<SearchResponse, String> {
     if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
     let state = app.state::<Mutex<Session>>();
     let plugins = app.state::<Mutex<plugins::Registry>>();
     let clipboard = app.state::<history::History>();
-    static TRACE_SEARCH: LazyLock<bool> = LazyLock::new(|| {
-        cfg!(debug_assertions)
-            && std::env::var_os("WTOOLS_TRACE_SEARCH").is_some_and(|value| value == "1")
-    });
-    let started = (*TRACE_SEARCH).then(Instant::now);
-
     let query = catalog::shorten(&query, 65_536);
     let records = history.then(|| clipboard.snapshot(history_filter.unwrap_or_default()));
     let history_count = records.as_ref().map_or_else(|| clipboard.ready().map_or(0, history::Store::len), Vec::len);
@@ -506,7 +511,7 @@ fn search_snapshot(
     let waiting = started.map(|_| Instant::now());
     let mut s = state.lock().unwrap();
     if cancelled.load(Ordering::Relaxed) { return Err("搜索已更新".into()); }
-    let mut lock_wait = waiting.map(|since| since.elapsed());
+    if let (Some(total), Some(since)) = (&mut lock_wait, waiting) { *total += since.elapsed(); }
     if s.window.low_memory {
         return Err("启动器已休眠".into());
     }
@@ -525,7 +530,9 @@ fn search_snapshot(
             let Session { search, prefs, .. } = &mut *s;
             let prefs = search.ranking(prefs);
             drop(s);
+            let waiting = started.map(|_| Instant::now());
             let snapshot = plugins.lock().unwrap().search_snapshot();
+            if let (Some(total), Some(since)) = (&mut lock_wait, waiting) { *total += since.elapsed(); }
             let ranked = rank_rows(&query, &entries, &prefs, include_apps,
                 input.as_ref(), window.as_deref(), &snapshot, cancelled);
             let ui_rows = ranked.iter().take_while(|_| !cancelled.load(Ordering::Relaxed))
@@ -575,12 +582,14 @@ fn search_snapshot(
     };
     drop(s);
     if let (Some(started), Some(lock_wait)) = (started, lock_wait) {
-        eprintln!(
-            "launcher_search history={history} rows={} lock_wait_us={} search_us={}",
-            response.rows.len(),
-            lock_wait.as_micros(),
-            started.elapsed().as_micros(),
-        );
+        let elapsed = started.elapsed().as_micros() as u64;
+        let wait = lock_wait.as_micros() as u64;
+        if crate::settings::debug::enabled() {
+            crate::settings::debug::record_search(history, elapsed, wait);
+        }
+        if trace {
+            eprintln!("launcher_search history={history} rows={} lock_wait_us={wait} search_us={elapsed}", response.rows.len());
+        }
     }
     crate::app::updates::confirm_startup();
     Ok(response)

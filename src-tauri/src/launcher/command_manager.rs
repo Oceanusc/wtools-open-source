@@ -13,7 +13,7 @@ pub struct Override {
 
 pub struct Definition {
     pub id: String,
-    title: String,
+    pub(crate) title: String,
     source: String,
     category: &'static str,
     rule_kind: String,
@@ -41,8 +41,8 @@ impl Definition {
     }
 }
 
-fn definitions<'a>(session: &'a Session, registry: &'a plugins::Registry) -> impl Iterator<Item = Definition> + 'a {
-    catalog::managed_rows(session.catalog.entries(), &session.prefs).filter_map(|(row, available)| {
+fn definitions<'a>(entries: &'a [catalog::Entry], prefs: &'a crate::settings::preferences::Preferences, registry: &'a plugins::Registry) -> impl Iterator<Item = Definition> + 'a {
+    catalog::managed_rows(entries, prefs).filter_map(|(row, available)| {
         let id = row.command_id()?.to_owned();
         let shortcut_supported = row.shortcut_key().is_some();
         let shell_icon_path = row.icon.is_none().then(|| row.shell_icon_path().map(str::to_owned)).flatten();
@@ -66,7 +66,7 @@ fn definitions<'a>(session: &'a Session, registry: &'a plugins::Registry) -> imp
 }
 
 pub fn find(session: &Session, registry: &plugins::Registry, id: &str) -> Option<Definition> {
-    definitions(session, registry).find(|command| command.id == id)
+    definitions(session.catalog.entries(), &session.prefs, registry).find(|command| command.id == id)
 }
 
 #[derive(Default, Serialize)]
@@ -119,18 +119,21 @@ pub async fn command_catalog(
 fn load_catalog(app: &AppHandle, query: &str, category: &str, page: usize) -> CommandCatalog {
     let state = app.state::<Mutex<Session>>();
     let session = state.lock().unwrap();
-    let registry = app.state::<Mutex<plugins::Registry>>();
-    let registry = registry.lock().unwrap();
+    let prefs = session.prefs.ranking_snapshot();
+    let entries = session.catalog.snapshot();
+    let loading = session.catalog.is_loading();
+    drop(session);
+    let registry = app.state::<Mutex<plugins::Registry>>().lock().unwrap().search_snapshot();
     let query = catalog::shorten(query.trim(), 256);
     let lower = query.to_lowercase();
     let mut ids = HashSet::new();
     let mut counts = CategoryCounts::default();
-    let mut commands: Vec<_> = definitions(&session, &registry)
+    let mut commands: Vec<_> = definitions(&entries, &prefs, &registry)
         .filter(|command| {
             let matches_query = query.is_empty()
                 || catalog::keyword_matches(&command.title, &query)
                 || command.source.to_lowercase().contains(&lower)
-                || session.prefs.alias_matches(&command.id, &query);
+                || prefs.alias_matches(&command.id, &query);
             if !matches_query || !ids.insert(command.id.clone()) {
                 return false;
             }
@@ -149,7 +152,7 @@ fn load_catalog(app: &AppHandle, query: &str, category: &str, page: usize) -> Co
     let pages = total.div_ceil(PAGE_SIZE).max(1);
     let page = page.clamp(1, pages);
     let rows = commands.into_iter().skip((page - 1) * PAGE_SIZE).take(PAGE_SIZE).map(|command| {
-        let settings = session.prefs.command_overrides.get(&command.id);
+        let settings = prefs.command_overrides.get(&command.id);
         let icon_sources = command.icon.is_none()
             .then(|| command.shell_icon_path.as_deref().and_then(icons::sources))
             .flatten();
@@ -161,15 +164,15 @@ fn load_catalog(app: &AppHandle, query: &str, category: &str, page: usize) -> Co
             enabled: settings.is_none_or(|options| options.enabled),
             available: command.available,
             aliases: settings.map_or_else(Vec::new, |options| options.aliases.clone()),
-            shortcut: session.prefs.command_hotkeys.get(&command.id).cloned(),
+            shortcut: prefs.command_hotkeys.get(&command.id).cloned(),
             shortcut_supported: command.shortcut_supported,
-            copy_selection: session.prefs.selection_shortcuts.contains(&command.id),
+            copy_selection: prefs.selection_shortcuts.contains(&command.id),
             icon: command.icon,
             icon_sources,
             id: command.id,
         }
     }).collect();
-    CommandCatalog { rows, page, pages, total, counts, loading: session.catalog.is_loading() }
+    CommandCatalog { rows, page, pages, total, counts, loading }
 }
 
 #[tauri::command]

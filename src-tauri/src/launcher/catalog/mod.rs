@@ -677,6 +677,13 @@ fn system_commands(prefs: &Preferences, query: Option<&str>) -> Vec<ResultRow> {
     rows
 }
 
+pub(crate) fn command_by_id(entries: &[Entry], prefs: &Preferences, id: &str) -> Option<ResultRow> {
+    if id.starts_with("system-command:") {
+        return system_commands(prefs, None).into_iter().find(|row| row.command_id() == Some(id));
+    }
+    row_by_key(entries, id)
+}
+
 pub fn fallback_rows(prefs: &Preferences) -> Vec<ResultRow> {
     let id = "system-command:local-search";
     if !prefs.command_enabled(id) {

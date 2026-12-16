@@ -24,7 +24,7 @@ onMounted(() => load());
     <div class="debug-header">
       <div class="setting-label">
         <span class="debug-title">调试控制台</span>
-        <span class="setting-desc">实时查看应用日志，用于调试和问题排查</span>
+        <span class="setting-desc">开启后记录最近 256 次搜索的耗时，点击刷新查看统计</span>
       </div>
       <div class="setting-control">
         <span class="setting-desc">{{ enabled ? "已启用" : "已禁用" }}</span>
@@ -37,7 +37,7 @@ onMounted(() => load());
         <rect x="3" y="4" width="18" height="16" rx="2" />
         <path d="M7 10l3 3-3 3M13 16h4" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-      <p class="empty-hint">开启开关以查看实时日志</p>
+      <p class="empty-hint">开启开关以查看日志和搜索耗时</p>
     </div>
 
     <div v-else class="debug-body">

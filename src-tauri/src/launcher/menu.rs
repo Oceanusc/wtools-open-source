@@ -1,4 +1,5 @@
 use crate::{launcher::catalog::Action, platform::menu_icons::MenuIcon, desktop::panel, platform, plugins, app::session::Session};
+use crate::settings::preferences::{validate_pin, PIN_LIMIT};
 use std::sync::Mutex;
 use tauri::{
     menu::{IconMenuItem, Menu, MenuEvent},
@@ -18,8 +19,11 @@ pub(crate) fn toggle_pin(
     }
     let key = row.key.clone().ok_or("这项结果不能固定")?;
     let position = s.prefs.pins.iter().position(|item| item == &key);
-    if position.is_none() && s.prefs.pins.len() >= 80 {
-        return Err("最多可固定 80 项".into());
+    if position.is_none() {
+        validate_pin(&key)?;
+        if s.prefs.pins.len() >= PIN_LIMIT {
+            return Err(format!("最多可固定 {PIN_LIMIT} 项"));
+        }
     }
     s.prefs
         .update(|prefs| {

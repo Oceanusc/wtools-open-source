@@ -79,6 +79,7 @@ export interface McpService {
 }
 
 export interface ScheduledTask {
+  commandId?: string;
   id: string;
   name: string;
   cron: string;

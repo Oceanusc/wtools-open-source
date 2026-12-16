@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    fs, sync::{Condvar, Mutex},
+    fs, sync::{Condvar, LazyLock, Mutex},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -27,7 +27,7 @@ struct PrivateSession {
 }
 
 pub struct SyncManager {
-    private: Mutex<Option<PrivateSession>>,
+    private: LazyLock<Mutex<Option<PrivateSession>>>,
     running: Mutex<()>,
     automatic: Mutex<AutoState>,
     wake: Condvar,
@@ -36,7 +36,7 @@ pub struct SyncManager {
 impl SyncManager {
     pub fn load() -> Self {
         Self {
-            private: Mutex::new(account::read_secret(PRIVATE_FILE).ok().flatten()),
+            private: LazyLock::new(|| Mutex::new(account::read_secret(PRIVATE_FILE).ok().flatten())),
             running: Mutex::new(()),
             automatic: Mutex::new(AutoState::default()),
             wake: Condvar::new(),
@@ -87,9 +87,12 @@ struct Snapshot {
 
 impl Snapshot {
     fn validate(&self) -> Result<(), String> {
+        use crate::settings::preferences::{validate_pin, PIN_LIMIT};
+        for (index, key) in self.pins.iter().enumerate() {
+            validate_pin(key).map_err(|error| format!("第 {} 个固定项无法同步：{error}", index + 1))?;
+        }
         if !self.appearance.valid()
-            || self.pins.len() > 80
-            || self.pins.iter().any(|key| key.is_empty() || key.len() > 2048 || key.contains('\0'))
+            || self.pins.len() > PIN_LIMIT
             || self.pins.iter().collect::<std::collections::HashSet<_>>().len() != self.pins.len()
         {
             return Err("同步数据包含无效的设置".into());

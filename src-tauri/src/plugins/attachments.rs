@@ -7,7 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     ptr::null,
-    sync::Mutex,
+    sync::{Mutex, RwLock},
 };
 use tauri::http::StatusCode;
 use windows_sys::Win32::Security::Cryptography::{
@@ -20,7 +20,10 @@ pub const INDEX_BYTES: u64 = 512 * 1024;
 pub const ROUTE: &str = "/_wtools/attachments";
 const TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RECORDS: usize = 128;
+// Serialize mutations during remote publication, but only exclude readers
+// while changing local files (including deletion of unreferenced blobs).
 static WRITE: Mutex<()> = Mutex::new(());
+static FILES: RwLock<()> = RwLock::new(());
 
 pub type Index = BTreeMap<String, Attachment>;
 
@@ -107,7 +110,7 @@ fn load(dir: &Path) -> Result<Index, String> {
 }
 
 pub fn snapshot() -> Result<Index, String> {
-    let _guard = WRITE.lock().unwrap();
+    let _guard = FILES.read().unwrap();
     load(&root()?)
 }
 
@@ -165,6 +168,7 @@ pub fn blob(entry: &Attachment) -> Result<Option<Vec<u8>>, String> {
 
 fn commit(dir: &Path, index: &Index, incoming: &[(Attachment, Vec<u8>)]) -> Result<(), String> {
     validate(index)?;
+    let _files = FILES.write().unwrap();
     let blob_dir = dir.join("blobs");
     fs::create_dir_all(&blob_dir).map_err(|error| error.to_string())?;
     for (entry, bytes) in incoming {
@@ -245,7 +249,9 @@ fn handle(plugin: &str, request: Request) -> Result<Value, String> {
         return Err("附件 ID 无效".into());
     }
     let key = key(plugin, id);
-    let _guard = WRITE.try_lock().map_err(|_| "附件暂时忙，请重试")?;
+    let reading = matches!(&request, Request::Get { .. } | Request::Type { .. });
+    let _write = (!reading).then(|| WRITE.try_lock().map_err(|_| "附件暂时忙，请重试")).transpose()?;
+    let _read = reading.then(|| FILES.read().unwrap());
     let dir = root()?;
     let mut index = load(&dir)?;
     match request {

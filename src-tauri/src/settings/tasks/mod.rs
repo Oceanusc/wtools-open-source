@@ -147,9 +147,10 @@ fn claim(app: &AppHandle, task: &ScheduledTaskItem, minute: i64) -> Result<bool,
     Ok(true)
 }
 
-fn finish(app: &AppHandle, task: &ScheduledTaskItem, minute: i64, result: Result<(), String>) {
+fn finish(app: &AppHandle, task: &ScheduledTaskItem, minute: i64, result: Result<executor::Completion, String>) {
     let message = match result {
-        Ok(()) => "执行成功".to_owned(),
+        Ok(executor::Completion::Executed) => "执行成功".to_owned(),
+        Ok(executor::Completion::Cancelled) => "已取消".to_owned(),
         Err(error) => format!("执行失败：{error}"),
     };
     push_debug_log(&format!("定时任务 {}：{message}", task.name));

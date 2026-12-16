@@ -61,7 +61,7 @@ onBeforeUnmount(() => { disposed = true; unlisten?.(); });
       <label>任务名称 <input v-model="draft.name" required placeholder="例如：每日提醒" /></label>
       <label>Cron 表达式 <input v-model="draft.cron" required placeholder="0 9 * * *" /></label>
       <span class="setting-desc">分钟 小时 日期 月份 星期，支持数字、*、范围、逗号和步长，星期 0 或 7 为周日</span>
-      <label>执行指令 <input v-model="draft.command" required placeholder="输入指令关键词或命令" /></label>
+      <label>执行指令 <input v-model="draft.command" required placeholder="填写完整指令名、别名或指令 ID" /></label>
       <div class="setting-control">
         <button type="submit" class="control-btn primary" :disabled="saving">保存</button>
         <button type="button" class="control-btn" @click="draft = null">取消</button>
@@ -78,6 +78,7 @@ onBeforeUnmount(() => { disposed = true; unlisten?.(); });
         <div class="module-card-info">
           <span class="module-card-title">{{ item.name }}</span>
           <span class="setting-desc">{{ item.cron }} · {{ item.command }}</span>
+          <span v-if="item.commandId && item.commandId !== item.command" class="setting-desc" style="overflow-wrap: anywhere">已绑定 {{ item.commandId }}</span>
           <span v-if="item.lastRunMinute != null" class="setting-desc">
             {{ new Date(item.lastRunMinute * 60000).toLocaleString() }} · {{ item.lastResult || '已触发' }}
           </span>
